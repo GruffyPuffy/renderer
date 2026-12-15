@@ -3,7 +3,7 @@
 struct Blade {
     p: vec4<f32>,  // root xyz, height
     d: vec4<f32>,  // facing angle, lean angle, bend amount, width
-    e: vec4<f32>,  // random, patchn noise, dryness, unused
+    e: vec4<f32>,  // random, patchn noise, dryness, species
 }
 
 struct DrawArgs {
@@ -66,32 +66,43 @@ fn cs_generate(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (r4 > keep) { return; }
     let widen = min(1.0 / sqrt(keep), 3.5);
 
-    // Patchiness: low-frequency height + colour variation, a few longer stray blades.
+    // Swedish lawn: kept at 4-5 cm and growing to 6-8 cm between cuts, so heights vary a lot.
+    // Mix of fine red fescue (needle-like), meadow grass/ryegrass (flat, wider) and some dead thatch.
     let patchn = fbm(p2 * 0.45);
     let fine = value_noise(p2 * 3.1);
-    var h = 0.048 * (0.7 + 0.6 * r5) * (0.8 + 0.45 * patchn) * (0.9 + 0.2 * fine);
-    if (r2 > 0.992) { h *= 1.9; }
+    let rs = u2f(hash_u(seed + 11u));
+    var species = 0.0;                       // 0 fescue, 1 meadow/rye, 2 dead blade
+    if (rs > 0.55) { species = 1.0; }
+    if (rs > 0.94) { species = 2.0; }
+    var h = 0.062 * (0.65 + 0.7 * r5) * (0.8 + 0.4 * patchn) * (0.88 + 0.24 * fine);
+    if (species == 1.0) { h *= 0.92; }
+    if (species == 2.0) { h *= 0.6; }
+    if (r2 > 0.985) { h *= 1.6; }
 
     if (!in_frustum(vec3<f32>(p2.x, h * 0.5, p2.y), h + 0.02)) { return; }
 
     let idx = atomicAdd(&args.instance_count, 1u);
     if (idx >= GP.max_blades) { return; }
 
-    // Mowing stripes: alternate lean direction in 0.8 m bands along x.
-    let stripe = i32(floor((p2.x - GARDEN_X0) / 0.8)) % 2;
-    var lean = select(PI * 0.5, -PI * 0.5, stripe == 0);
-    lean += (r3 - 0.5) * 2.6;
-    // Only part of the sward keeps the mower's lean, so stripes stay subtle.
-    if (u2f(hash_u(seed + 10u)) < 0.4) { lean = r3 * 2.0 * PI; }
-    let bend = 0.2 + 0.4 * u2f(hash_u(seed + 6u));
+    // No striping: blades flop in random directions, with a faint bias from the last cut.
+    var lean = r3 * 2.0 * PI;
+    let bias = select(PI * 0.5, -PI * 0.5, (i32(floor((p2.x - GARDEN_X0) / 0.8)) % 2) == 0);
+    if (u2f(hash_u(seed + 10u)) < 0.12) { lean = bias + (r3 - 0.5) * 1.5; }
+    var bend = 0.3 + 0.5 * u2f(hash_u(seed + 6u));
+    if (species == 0.0) { bend *= 0.8; }
+    if (species == 2.0) { bend = 0.75 + 0.2 * bend; }
     let facing = u2f(hash_u(seed + 7u)) * 2.0 * PI;
-    let width = (0.0026 + 0.0014 * u2f(hash_u(seed + 8u))) * widen;
+    let rw = u2f(hash_u(seed + 8u));
+    var width = 0.0009 + 0.0006 * rw;                       // fescue 0.9-1.5 mm
+    if (species == 1.0) { width = 0.0022 + 0.0014 * rw; }   // 2.2-3.6 mm
+    if (species == 2.0) { width = 0.0015 + 0.001 * rw; }
+    width *= widen;
     let dry = smoothstep(0.62, 0.85, fbm(p2 * 0.21 + vec2<f32>(5.2, 1.3)));
 
     var b: Blade;
     b.p = vec4<f32>(p2.x, 0.0, p2.y, h);
     b.d = vec4<f32>(facing, lean, bend, width);
-    b.e = vec4<f32>(u2f(hash_u(seed + 9u)), patchn, dry, 0.0);
+    b.e = vec4<f32>(u2f(hash_u(seed + 9u)), patchn, dry, species);
     out_blades[idx] = b;
 }
 

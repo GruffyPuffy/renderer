@@ -13,9 +13,9 @@ use wgpu::TextureUsages as U;
 const SHADOW_RES: u32 = 4096;
 const CASCADES: usize = 4;
 const SHADOW_DEPTH_RANGE: f32 = 200.0;
-const MAX_BLADES: u32 = 3_000_000;
+const MAX_BLADES: u32 = 5_000_000;
 const BLOOM_LEVELS: usize = 6;
-const GRASS_CELL: f32 = 0.01;
+const GRASS_CELL: f32 = 0.0065;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -742,7 +742,7 @@ impl Renderer {
             time: 0.0,
             prev_view_proj: Mat4::IDENTITY,
             reset_history: true,
-            grass_lod: 4.0,
+            grass_lod: 2.8,
         };
         r.leaf_count = r.scene.leaves.len() as u32;
         drop(env_data);

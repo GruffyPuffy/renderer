@@ -34,7 +34,8 @@ fn blade_point(b: Blade, t: f32, time: f32) -> BladeShape {
     let h = b.p.w;
     let ld = vec3<f32>(cos(b.d.y), 0.0, sin(b.d.y));
     let w = wind_at(root.xz, time);
-    let wv = vec3<f32>(w.x, 0.0, w.y) * (0.35 + 0.15 * sin(time * 4.0 + b.e.x * 30.0));
+    // Short turf hardly moves in wind; only a faint tip flutter remains.
+    let wv = vec3<f32>(w.x, 0.0, w.y) * 0.03 * sin(time * 7.0 + b.e.x * 30.0);
     let bend = b.d.z;
     var tip = root + vec3<f32>(0.0, h * (1.0 - 0.45 * bend * bend), 0.0) + ld * h * bend * 0.85 + wv * h;
     let ctrl = root + vec3<f32>(0.0, h * 0.7, 0.0) + ld * h * bend * 0.2 + wv * h * 0.3;
@@ -97,25 +98,31 @@ fn fs_grass(in: GVOut, @builtin(front_facing) ff: bool) -> GOut {
     // Colour: dark root, saturated mid, lighter and slightly yellow tip; patchn and dryness variation.
     let rnd = b.e.x;
     let patchn = b.e.y;
-    let root_c = vec3<f32>(0.018, 0.040, 0.008);
-    let mid_c = vec3<f32>(0.055, 0.125, 0.018) * (0.8 + 0.4 * rnd);
-    let tip_c = vec3<f32>(0.10, 0.17, 0.035) * (0.85 + 0.3 * rnd);
+    let species = b.e.w;
+    let root_c = vec3<f32>(0.020, 0.036, 0.010);
+    var mid_c = vec3<f32>(0.050, 0.118, 0.020);
+    var tip_c = vec3<f32>(0.092, 0.165, 0.035);
+    if (species == 0.0) { mid_c *= vec3<f32>(0.92, 1.0, 1.15); tip_c *= vec3<f32>(0.9, 1.0, 1.2); }   // bluish fescue
+    mid_c *= 0.8 + 0.4 * rnd;
+    tip_c *= 0.85 + 0.3 * rnd;
     var albedo = mix(root_c, mid_c, smoothstep(0.0, 0.45, t));
     albedo = mix(albedo, tip_c, smoothstep(0.55, 1.0, t));
     albedo *= 0.85 + 0.3 * patchn;
     let dry_c = vec3<f32>(0.16, 0.14, 0.05) * (0.7 + 0.5 * rnd);
-    albedo = mix(albedo, dry_c, b.e.z * 0.55 * smoothstep(0.3, 1.0, t) + 0.15 * step(0.93, rnd) * t);
+    albedo = mix(albedo, dry_c, b.e.z * 0.45 * smoothstep(0.3, 1.0, t) + 0.12 * step(0.93, rnd) * t);
+    // Thatch: dead, straw-coloured blades in the bottom of the sward.
+    if (species == 2.0) { albedo = vec3<f32>(0.13, 0.10, 0.05) * (0.7 + 0.6 * rnd); }
 
     var s = default_surface();
     s.pos = in.wpos;
     s.n = n;
     s.ng = ng;
     s.albedo = albedo;
-    s.rough = 0.42 + 0.15 * rnd;
+    s.rough = select(0.42 + 0.15 * rnd, 0.32 + 0.1 * rnd, species == 1.0);
     s.f0 = 0.035;
     // Self-occlusion inside the turf: blades are shaded by their neighbours near the root.
     s.ao = mix(0.12, 1.0, pow(t, 0.8));
-    s.translucency = 0.55;
+    s.translucency = select(0.55, 0.15, species == 2.0);
     s.trans_tint = vec3<f32>(1.0, 1.15, 0.55);
     s.hq_shadow = false;
     let v = normalize(G.cam_pos.xyz - in.wpos);

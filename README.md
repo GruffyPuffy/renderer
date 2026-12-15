@@ -1,6 +1,6 @@
 # garden — a realistic real-time garden renderer in Rust
 
-A small walled garden behind a house (striped short-cut lawn, two trees, clipped hedges, a brick
+A small walled garden behind a house (dense Swedish-style lawn, two trees, clipped hedges, a brick
 wall, ferns/shrubs/periwinkle, stepping stones, a bench and a patio) rendered in real time with
 [wgpu](https://wgpu.rs), in the spirit of the "Chlorophyll" demos.
 
@@ -54,9 +54,10 @@ Other flags: `--fov deg`, `--sun-yaw deg` (rotates the HDRI and sun), `--ev stop
   The sun is extracted from the HDRI into an analytic directional light, so shadows are sharp and the
   sky isn't counted twice.
 - **Shadows:** 4 cascaded 4096² shadow maps with PCSS contact-hardening soft shadows.
-- **Grass:** millions of procedural blades, generated on the GPU each frame (compute culling and LOD, indirect
-  draw) with curved bent blades, mowing stripes, patchy dry areas, wind, translucency and turf
-  self-occlusion.
+- **Grass:** a Swedish-style lawn of about 24k blades/m², generated on the GPU each frame (compute
+  culling and LOD, indirect draw). It mixes fine red fescue (about 1 mm), wider ryegrass/meadow grass and
+  dead thatch blades, 4–8 cm tall and leaning in random directions, with patchy dry areas, translucency
+  and turf self-occlusion. Wind moves only the hedge, plants and trees; the short turf barely flutters.
 - **House:** a procedural two-storey rendered facade with recessed windows, sliding patio doors,
   a clay-tile gable roof, gutters and a brick plinth.
 - **Hedge:** about 390k individually instanced leaves with depth AO and wind.

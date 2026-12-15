@@ -39,7 +39,7 @@ Other flags: `--fov deg`, `--sun-yaw deg` (rotates the HDRI and sun), `--ev stop
 | Key | Action |
 |---|---|
 | WASD, Q/E | fly in the view direction, down/up (Shift = 4× faster) |
-| Mouse wheel | adjust fly speed |
+| Mouse wheel | adjust fly speed (0.1–10 m/s, R resets) |
 | Right mouse drag | look |
 | `[` / `]` | rotate sun + environment |
 | `-` / `=` | exposure |

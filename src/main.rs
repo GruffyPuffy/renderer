@@ -274,6 +274,8 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => el.exit(),
+            // Key releases are lost while unfocused; forget held keys so the camera can't run away.
+            WindowEvent::Focused(false) => self.keys.clear(),
             WindowEvent::Resized(size) => {
                 if let Some(g) = &mut self.gfx {
                     g.config.width = size.width.max(1);
@@ -295,6 +297,7 @@ impl ApplicationHandler for App {
                             KeyCode::F12 | KeyCode::KeyP => self.shot_request = true,
                             KeyCode::KeyR => {
                                 self.args.camera = Camera::default();
+                                self.speed = 1.5;
                                 if let Some(g) = &mut self.gfx {
                                     g.renderer.reset_history();
                                 }
@@ -319,11 +322,15 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let steps = match delta {
+                // One small step per wheel event: smooth-scroll mice and touchpads send many
+                // large deltas, which previously sent the speed straight to the cap.
+                let y = match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y,
-                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32,
                 };
-                self.speed = (self.speed * 1.25f32.powf(steps)).clamp(0.1, 50.0);
+                if y != 0.0 {
+                    self.speed = (self.speed * 1.15f32.powf(y.signum())).clamp(0.1, 10.0);
+                }
             }
             WindowEvent::RedrawRequested => {
                 self.redraw();

@@ -1,0 +1,16 @@
+# Build output
+/target/
+
+# Downloaded CC0 assets (fetch with: python3 tools/fetch_assets.py)
+/assets/
+
+# Local screenshots (F12/P or --headless)
+/screenshots/
+
+# Editor / OS clutter
+*.swp
+.DS_Store
+.vscode/
+.idea/
+__pycache__/
+*.part

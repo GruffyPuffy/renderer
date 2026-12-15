@@ -1,0 +1,21 @@
+[package]
+name = "garden"
+version = "0.1.0"
+edition = "2024"
+description = "Realistic real-time garden renderer (wgpu)"
+license = "MIT"
+repository = "https://github.com/GruffyPuffy/renderer"
+
+[dependencies]
+anyhow = "1.0.105"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+env_logger = "0.11.13"
+glam = { version = "0.34.3", features = ["bytemuck"] }
+gltf = { version = "1.4.1", features = ["KHR_texture_transform", "extras", "names", "utils"] }
+half = { version = "2.7.1", features = ["bytemuck"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "hdr"] }
+log = "0.4.35"
+pollster = "1.0.3"
+rayon = "1.12.0"
+wgpu = "31.0.1"
+winit = "0.30.13"

@@ -196,6 +196,8 @@ pub struct MaterialDesc {
     pub f0: f32,
     pub alpha_test: bool,
     pub double_sided: bool,
+    /// Flat glass that samples the planar reflection instead of the environment map.
+    pub planar_mirror: bool,
 }
 
 impl Default for MaterialDesc {
@@ -220,6 +222,7 @@ impl Default for MaterialDesc {
             f0: 0.04,
             alpha_test: false,
             double_sided: false,
+            planar_mirror: false,
         }
     }
 }

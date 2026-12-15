@@ -16,6 +16,32 @@ const SHADOW_DEPTH_RANGE: f32 = 200.0;
 const MAX_BLADES: u32 = 5_000_000;
 const BLOOM_LEVELS: usize = 6;
 const GRASS_CELL: f32 = 0.0065;
+/// Planar reflection (window glass): fixed-size target, separate grass buffer.
+const REFL_W: u32 = 1280;
+const REFL_H: u32 = 720;
+const MAX_REFL_BLADES: u32 = 1_500_000;
+const REFL_GRASS_LOD: f32 = 1.6;
+const SCENE_SHADOW_CENTRE: Vec3 = Vec3::new(-0.5, 4.0, -1.0);
+const SCENE_SHADOW_RADIUS: f32 = 22.0;
+
+fn frustum_planes(vp: Mat4) -> [[f32; 4]; 6] {
+    let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
+    let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 - r2, r2];
+    let mut out = [[0.0f32; 4]; 6];
+    for (i, p) in planes.iter().enumerate() {
+        let l = p.truncate().length();
+        out[i] = if l > 1e-6 { (*p / l).into() } else { [0.0, 0.0, 0.0, 1.0] };
+    }
+    out
+}
+
+fn aabb_visible(planes: &[[f32; 4]; 6], lo: Vec3, hi: Vec3) -> bool {
+    planes.iter().all(|p| {
+        let n = Vec3::new(p[0], p[1], p[2]);
+        let far = Vec3::new(if n.x > 0.0 { hi.x } else { lo.x }, if n.y > 0.0 { hi.y } else { lo.y }, if n.z > 0.0 { hi.z } else { lo.z });
+        n.dot(far) + p[3] >= 0.0
+    })
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -45,6 +71,7 @@ struct Globals {
     occluders: [[f32; 4]; 64],
     occluder_opacity: [[f32; 4]; 16],
     counts: [u32; 4],
+    refl_view_proj: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -55,6 +82,7 @@ struct MaterialGpu {
     params: [f32; 4],
     params2: [f32; 4],
     tint: [f32; 4],
+    extra: [f32; 4],
 }
 
 #[repr(C)]
@@ -113,12 +141,35 @@ struct Targets {
     bg_tonemap_nobloom: [wgpu::BindGroup; 2],
 }
 
+struct ReflTargets {
+    direct: Tex,
+    indirect: Tex,
+    normal: Tex,
+    motion: Tex,
+    depth: Tex,
+}
+
+struct ReflGrass {
+    gen0: wgpu::BindGroup,
+    gen1: wgpu::BindGroup,
+    clamp: wgpu::BindGroup,
+    draw: wgpu::BindGroup,
+    args: wgpu::Buffer,
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     globals_buf: wgpu::Buffer,
     globals: Globals,
     lit_bg0: wgpu::BindGroup,
+    // planar reflection
+    lit_bg0_refl: wgpu::BindGroup,
+    refl_globals_buf: wgpu::Buffer,
+    refl_globals: Globals,
+    refl: ReflTargets,
+    refl_grass: ReflGrass,
+    refl_active: bool,
     shadow_bg0: wgpu::BindGroup,
     shadow_views: Vec<wgpu::TextureView>,
     // meshes
@@ -353,6 +404,8 @@ impl Renderer {
                 gpu::float_tex_entry(4, S::FRAGMENT),
                 gpu::sampler_entry(5, S::FRAGMENT, wgpu::SamplerBindingType::Filtering),
                 gpu::float_tex_entry(6, S::FRAGMENT),
+                gpu::float_tex_entry(8, S::FRAGMENT),
+                gpu::float_tex_entry(9, S::FRAGMENT),
             ],
         });
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -434,20 +487,41 @@ impl Renderer {
             .collect();
 
         use wgpu::BindingResource as R;
-        let lit_bg0 = gpu::bind_group(
-            &device,
-            "lit g0",
-            &lit_layout,
-            &[
-                (0, globals_buf.as_entire_binding()),
-                (1, R::TextureView(&shadow_array)),
-                (2, R::Sampler(&shadow_cmp)),
-                (3, R::TextureView(&ibl.spec_cube)),
-                (4, R::TextureView(&ibl.brdf_lut.view)),
-                (5, R::Sampler(&lin_clamp)),
-                (6, R::TextureView(&ibl.equirect.view)),
-            ],
-        );
+        let refl_globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("reflection globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let rt = U::RENDER_ATTACHMENT | U::TEXTURE_BINDING;
+        let refl = ReflTargets {
+            direct: gpu::tex2d(&device, "refl direct", REFL_W, REFL_H, 1, gpu::HDR, rt),
+            indirect: gpu::tex2d(&device, "refl indirect", REFL_W, REFL_H, 1, gpu::HDR, rt),
+            normal: gpu::tex2d(&device, "refl normal", REFL_W, REFL_H, 1, gpu::HDR, rt),
+            motion: gpu::tex2d(&device, "refl motion", REFL_W, REFL_H, 1, wgpu::TextureFormat::Rg16Float, rt),
+            depth: gpu::tex2d(&device, "refl depth", REFL_W, REFL_H, 1, gpu::DEPTH, rt),
+        };
+        let lit_group = |label: &str, g: &wgpu::Buffer, r_direct: &wgpu::TextureView, r_indirect: &wgpu::TextureView| {
+            gpu::bind_group(
+                &device,
+                label,
+                &lit_layout,
+                &[
+                    (0, g.as_entire_binding()),
+                    (1, R::TextureView(&shadow_array)),
+                    (2, R::Sampler(&shadow_cmp)),
+                    (3, R::TextureView(&ibl.spec_cube)),
+                    (4, R::TextureView(&ibl.brdf_lut.view)),
+                    (5, R::Sampler(&lin_clamp)),
+                    (6, R::TextureView(&ibl.equirect.view)),
+                    (8, R::TextureView(r_direct)),
+                    (9, R::TextureView(r_indirect)),
+                ],
+            )
+        };
+        let lit_bg0 = lit_group("lit g0", &globals_buf, &refl.direct.view, &refl.indirect.view);
+        // The reflection pass must not sample its own targets; glass is clipped away there anyway.
+        let lit_bg0_refl = lit_group("lit g0 refl", &refl_globals_buf, &black.view, &black.view);
         let shadow_bg0 = gpu::bind_group(
             &device,
             "shadow g0",
@@ -479,6 +553,7 @@ impl Renderer {
                     params: [m.rough, m.metal, m.normal_scale, m.cutoff],
                     params2: [m.uv_set as f32, m.translucency, m.world_uv_scale, m.ao_strength],
                     tint: [m.trans_tint.x, m.trans_tint.y, m.trans_tint.z, m.f0],
+                    extra: [if m.planar_mirror { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
                 };
                 let ub = gpu::buffer_init(&device, &m.name, bytemuck::bytes_of(&data), wgpu::BufferUsages::UNIFORM);
                 let t = |id: Option<usize>, def: &Tex| -> wgpu::TextureView {
@@ -593,6 +668,44 @@ impl Renderer {
             &[(1, grass_args.as_entire_binding()), (2, gp_buf.as_entire_binding())],
         );
         let bg_grass_draw = gpu::bind_group(&device, "grass draw", &storage_layout, &[(0, blade_buf.as_entire_binding())]);
+
+        // Second, sparser lawn for the reflection camera.
+        let refl_gp = GrassParams { max_blades: MAX_REFL_BLADES, ..grass_params };
+        let refl_gp_buf = gpu::buffer_init(&device, "refl grass params", bytemuck::bytes_of(&refl_gp), wgpu::BufferUsages::UNIFORM);
+        let refl_blade_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("refl blades"),
+            size: MAX_REFL_BLADES as u64 * 48,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let refl_grass_args = gpu::buffer_init(
+            &device,
+            "refl grass args",
+            bytemuck::cast_slice(&[9u32, 0, 0, 0]),
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+        );
+        let refl_grass = ReflGrass {
+            gen0: gpu::bind_group(&device, "refl grass gen0", &p_grass_gen.get_bind_group_layout(0), &[(0, refl_globals_buf.as_entire_binding())]),
+            gen1: gpu::bind_group(
+                &device,
+                "refl grass gen1",
+                &p_grass_gen.get_bind_group_layout(1),
+                &[
+                    (0, refl_blade_buf.as_entire_binding()),
+                    (1, refl_grass_args.as_entire_binding()),
+                    (2, refl_gp_buf.as_entire_binding()),
+                    (3, excl_buf.as_entire_binding()),
+                ],
+            ),
+            clamp: gpu::bind_group(
+                &device,
+                "refl grass clamp",
+                &p_grass_clamp.get_bind_group_layout(1),
+                &[(1, refl_grass_args.as_entire_binding()), (2, refl_gp_buf.as_entire_binding())],
+            ),
+            draw: gpu::bind_group(&device, "refl grass draw", &storage_layout, &[(0, refl_blade_buf.as_entire_binding())]),
+            args: refl_grass_args,
+        };
         let p_grass = make_pipeline(
             &device,
             PipeDesc {
@@ -691,6 +804,12 @@ impl Renderer {
             globals_buf,
             globals,
             lit_bg0,
+            lit_bg0_refl,
+            refl_globals_buf,
+            refl_globals: bytemuck::Zeroable::zeroed(),
+            refl,
+            refl_grass,
+            refl_active: false,
             shadow_bg0,
             shadow_views,
             vbuf,
@@ -975,8 +1094,14 @@ impl Renderer {
                     corners.push(inv_view.transform_point3(Vec3::new(sx * hw, sy2 * hh, -z)));
                 }
             }
-            let centre = corners.iter().fold(Vec3::ZERO, |a, b| a + *b) / 8.0;
+            let mut centre = corners.iter().fold(Vec3::ZERO, |a, b| a + *b) / 8.0;
             let mut radius = corners.iter().map(|p| (*p - centre).length()).fold(0.0, f32::max);
+            if c == CASCADES - 1 {
+                // The last cascade covers the whole scene, so off-screen areas (seen in the
+                // window reflections) still get shadows.
+                centre = SCENE_SHADOW_CENTRE;
+                radius = SCENE_SHADOW_RADIUS;
+            }
             radius = (radius * 4.0).ceil() / 4.0;
             let t = 2.0 * radius / SHADOW_RES as f32;
             let mut cl = light_view.transform_point3(centre);
@@ -996,16 +1121,25 @@ impl Renderer {
         }
 
         // ---- frustum planes (unjittered)
-        let r0 = vp_nj.row(0);
-        let r1 = vp_nj.row(1);
-        let r2 = vp_nj.row(2);
-        let r3 = vp_nj.row(3);
-        let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 - r2, r2];
-        let mut frustum = [[0.0f32; 4]; 6];
-        for (i, p) in planes.iter().enumerate() {
-            let l = p.truncate().length();
-            frustum[i] = if l > 1e-6 { (*p / l).into() } else { [0.0, 0.0, 0.0, 1.0] };
-        }
+        let frustum = frustum_planes(vp_nj);
+
+        // ---- planar reflection camera for the window glass (mirror about z = GLASS_Z)
+        let gz = crate::house::GLASS_Z;
+        let facade_lo = Vec3::new(crate::house::X0, 0.0, gz - 0.2);
+        let facade_hi = Vec3::new(crate::house::X1, crate::house::EAVE_Y, gz + 0.01);
+        self.refl_active = cam.pos.z < gz - 0.02 && aabb_visible(&frustum, facade_lo, facade_hi);
+        let fwd = cam.forward();
+        let r_pos = Vec3::new(cam.pos.x, cam.pos.y, 2.0 * gz - cam.pos.z);
+        let r_view = glam::camera::rh::view::look_to_mat4(r_pos, Vec3::new(fwd.x, fwd.y, -fwd.z), Vec3::Y);
+        // Oblique near plane (Lengyel) just in front of the facade, so the house itself is clipped
+        // away. Reverse-Z: z_clip = w_clip - k * dist_to_plane gives depth 1 at the plane, less beyond.
+        let clip_z = crate::house::FZ - 0.02;
+        let plane_view = r_view.inverse().transpose() * glam::Vec4::new(0.0, 0.0, -1.0, clip_z);
+        let mut pt = proj_nj.transpose();
+        pt.z_axis = pt.w_axis - plane_view * 0.4;
+        let r_proj = pt.transpose();
+        let r_vp = r_proj * r_view;
+        let r_vp_plain = proj_nj * r_view;
 
         let mut sh = [[0.0f32; 4]; 9];
         for i in 0..9 {
@@ -1049,8 +1183,29 @@ impl Renderer {
             sh,
             occluders,
             occluder_opacity: occ_op,
-            counts: [self.scene.occluders.len() as u32, 0, 0, 0],
+            counts: [self.scene.occluders.len() as u32, self.refl_active as u32, 0, 0],
+            refl_view_proj: r_vp.to_cols_array_2d(),
         };
+        if self.refl_active {
+            let mut rg = self.globals;
+            rg.view_proj = r_vp.to_cols_array_2d();
+            rg.inv_view_proj = r_vp_plain.inverse().to_cols_array_2d();
+            rg.view = r_view.to_cols_array_2d();
+            rg.proj = r_proj.to_cols_array_2d();
+            rg.inv_proj = r_proj.inverse().to_cols_array_2d();
+            rg.prev_view_proj = rg.view_proj;
+            rg.view_proj_nj = rg.view_proj;
+            // Everything uses the whole-scene cascade: the others are fitted to the main view.
+            rg.cascade_splits = [-1.0, -1.0, -1.0, 1e9];
+            rg.cam_pos = r_pos.extend(cam.near).into();
+            rg.screen = [REFL_W as f32, REFL_H as f32, 1.0 / REFL_W as f32, 1.0 / REFL_H as f32];
+            rg.jitter = [0.0; 4];
+            rg.misc[3] = REFL_GRASS_LOD;
+            rg.frustum = frustum_planes(r_vp_plain);
+            rg.counts[1] = 0;
+            self.refl_globals = rg;
+            self.queue.write_buffer(&self.refl_globals_buf, 0, bytemuck::bytes_of(&self.refl_globals));
+        }
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&self.globals));
         self.prev_view_proj = vp_nj;
     }
@@ -1124,6 +1279,53 @@ impl Renderer {
             pass.set_pipeline(&self.p_hedge_shadow);
             pass.set_bind_group(1, &self.leaf_bg, &[]);
             pass.draw(0..12, 0..self.leaf_count);
+        }
+
+        // ---- planar reflection for the window glass
+        if self.refl_active {
+            self.queue.write_buffer(&self.refl_grass.args, 0, bytemuck::cast_slice(&[9u32, 0, 0, 0]));
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&self.p_grass_gen);
+                pass.set_bind_group(0, &self.refl_grass.gen0, &[]);
+                pass.set_bind_group(1, &self.refl_grass.gen1, &[]);
+                pass.dispatch_workgroups(gpu::div_up(self.grass_params.dims[0], 16), gpu::div_up(self.grass_params.dims[1], 16), 1);
+                pass.set_pipeline(&self.p_grass_clamp);
+                pass.set_bind_group(1, &self.refl_grass.clamp, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            let r = &self.refl;
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("reflection"),
+                color_attachments: &[
+                    clear_attachment(&r.direct.view),
+                    clear_attachment(&r.indirect.view),
+                    clear_attachment(&r.normal.view),
+                    clear_attachment(&r.motion.view),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &r.depth.view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.lit_bg0_refl, &[]);
+            self.draw_meshes(&mut pass, false, false);
+            pass.set_pipeline(&self.p_hedge);
+            pass.set_bind_group(1, &self.leaf_bg, &[]);
+            pass.draw(0..12, 0..self.leaf_count);
+            self.draw_meshes(&mut pass, true, false);
+            pass.set_pipeline(&self.p_grass);
+            pass.set_bind_group(1, &self.refl_grass.draw, &[]);
+            pass.draw_indirect(&self.refl_grass.args, 0);
+            pass.set_pipeline(&self.p_ground);
+            pass.set_bind_group(2, &self.ground_bg, &[]);
+            pass.draw(0..6, 0..1);
+            pass.set_pipeline(&self.p_sky);
+            pass.draw(0..3, 0..1);
         }
 
         // ---- main lit pass

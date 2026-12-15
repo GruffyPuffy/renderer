@@ -60,6 +60,9 @@ Other flags: `--fov deg`, `--sun-yaw deg` (rotates the HDRI and sun), `--ev stop
   and turf self-occlusion. Wind moves only the hedge, plants and trees; the short turf barely flutters.
 - **House:** a procedural two-storey rendered facade with recessed windows, sliding patio doors,
   a clay-tile gable roof, gutters and a brick plinth.
+- **Window reflections:** real planar reflections. The scene is re-rendered from a camera mirrored in
+  the glass plane, using an oblique near plane to clip the house, into a 1280×720 target with its own
+  sparser lawn. It only renders when the facade is in view.
 - **Hedge:** about 390k individually instanced leaves with depth AO and wind.
 - **Vegetation and props:** Poly Haven glTF trees, plants and bench with alpha-tested leaves,
   translucency and wind sway.

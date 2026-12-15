@@ -13,6 +13,7 @@ struct Material {
     params: vec4<f32>,    // roughness factor, metallic factor, normal scale, alpha cutoff
     params2: vec4<f32>,   // uv set, translucency, world-space uv scale (0 = mesh uvs), ao strength
     tint: vec4<f32>,      // trans tint rgb, specular f0
+    extra: vec4<f32>,     // x: planar mirror
 }
 @group(2) @binding(0) var<uniform> M: Material;
 @group(2) @binding(1) var t_base: texture_2d<f32>;
@@ -123,9 +124,14 @@ fn fs_main(in: VOut, @builtin(front_facing) ff: bool) -> GOut {
     s.f0 = M.tint.w;
     s.translucency = M.params2.y;
     s.trans_tint = M.tint.rgb;
+    var ao_strength = 1.0;
+    if (M.extra.x > 0.5) {
+        s.planar = planar_reflection(in.wpos);
+        ao_strength = 1.0 - s.planar.a;
+    }
     let v = normalize(G.cam_pos.xyz - in.wpos);
     let lit = shade(s, v, in.clip.xy);
-    return make_gout(lit, n, 1.0, motion_vec(in.cur, in.prev));
+    return make_gout(lit, n, ao_strength, motion_vec(in.cur, in.prev));
 }
 
 // ---------------------------------------------------------------- shadow pass

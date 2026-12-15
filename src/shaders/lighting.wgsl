@@ -5,6 +5,8 @@
 @group(0) @binding(4) var brdf_lut: texture_2d<f32>;
 @group(0) @binding(5) var lin_clamp: sampler;
 @group(0) @binding(6) var env_equirect: texture_2d<f32>;
+@group(0) @binding(8) var refl_direct: texture_2d<f32>;
+@group(0) @binding(9) var refl_indirect: texture_2d<f32>;
 
 const SHADOW_RES: f32 = 4096.0;
 
@@ -32,6 +34,7 @@ struct Surface {
     trans_tint: vec3<f32>,
     hq_shadow: bool,
     inside_occ: f32,     // how much occluder volumes darken surfaces inside them
+    planar: vec4<f32>,   // planar reflection radiance (rgb) and its weight (a); replaces env specular
 }
 
 struct Lit {
@@ -187,7 +190,8 @@ fn shade(s: Surface, v: vec3<f32>, pix: vec2<f32>) -> Lit {
         let noh = max(dot(n, h), 0.0);
         let voh = max(dot(v, h), 0.0);
         let f = f_schlick(f0, voh);
-        let spec = d_ggx(noh, a) * v_smith(nov, nol, a) * f;
+        // The planar reflection already contains the sun disc.
+        let spec = d_ggx(noh, a) * v_smith(nov, nol, a) * f * (1.0 - s.planar.a);
         direct = e * nol * (diff_col * (vec3<f32>(1.0) - f) / PI + spec);
     }
     if (s.translucency > 0.0) {
@@ -205,7 +209,8 @@ fn shade(s: Surface, v: vec3<f32>, pix: vec2<f32>) -> Lit {
     let r = reflect(-v, n);
     let lut = textureSampleLevel(brdf_lut, lin_clamp, vec2<f32>(nov, s.rough), 0.0).rg;
     let spec_occ = clamp(pow(nov + s.ao, exp2(-16.0 * a - 1.0)) - 1.0 + s.ao, 0.0, 1.0);
-    indirect += env_specular(r, s.rough) * (f0 * lut.x + lut.y) * spec_occ * sky;
+    let env_spec_l = mix(env_specular(r, s.rough) * spec_occ * sky, s.planar.rgb, s.planar.a);
+    indirect += env_spec_l * (f0 * lut.x + lut.y);
     return Lit(direct, indirect);
 }
 
@@ -232,5 +237,18 @@ fn default_surface() -> Surface {
     s.trans_tint = vec3<f32>(1.0);
     s.hq_shadow = true;
     s.inside_occ = 1.0;
+    s.planar = vec4<f32>(0.0);
     return s;
+}
+
+// Planar reflection lookup for flat mirror-like surfaces (window glass).
+fn planar_reflection(p: vec3<f32>) -> vec4<f32> {
+    if (G.counts.y == 0u) { return vec4<f32>(0.0); }
+    let c = G.refl_view_proj * vec4<f32>(p, 1.0);
+    if (c.w <= 0.0) { return vec4<f32>(0.0); }
+    let uv = c.xy / c.w * vec2<f32>(0.5, -0.5) + 0.5;
+    let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    let w = smoothstep(0.0, 0.02, edge);
+    let col = textureSampleLevel(refl_direct, lin_clamp, uv, 0.0).rgb + textureSampleLevel(refl_indirect, lin_clamp, uv, 0.0).rgb;
+    return vec4<f32>(col, w);
 }

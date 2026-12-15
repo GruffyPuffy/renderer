@@ -5,11 +5,13 @@ use glam::{Vec2, Vec3, Vec4};
 use std::path::Path;
 
 /// Facade plane (outer face) and footprint.
-const FZ: f32 = 6.0;
-const X0: f32 = -10.0;
-const X1: f32 = 8.5;
+pub const FZ: f32 = 6.0;
+pub const X0: f32 = -10.0;
+pub const X1: f32 = 8.5;
 const BACK_Z: f32 = 14.0;
-const EAVE_Y: f32 = 5.6;
+pub const EAVE_Y: f32 = 5.6;
+/// Plane of the window glass; the renderer draws a planar reflection about it.
+pub const GLASS_Z: f32 = FZ + 0.115;
 const WALL_T: f32 = 0.3;
 const PITCH_DEG: f32 = 38.0;
 const OVERHANG: f32 = 0.45;
@@ -113,7 +115,14 @@ pub fn build(assets: &mut AssetStore, textures: &Path) -> (Vec<Part>, Vec3, Vec3
         })
     };
     let frame = solid(assets, "window frames", Vec3::new(0.045, 0.047, 0.05), 0.35, 0.04);
-    let glass = solid(assets, "glass", Vec3::new(0.006, 0.008, 0.009), 0.02, 0.045);
+    let glass = assets.add_material(MaterialDesc {
+        name: "glass".into(),
+        base_factor: Vec4::new(0.006, 0.008, 0.009, 1.0),
+        rough: 0.02,
+        f0: 0.07, // double glazing: four reflecting surfaces
+        planar_mirror: true,
+        ..Default::default()
+    });
     let white = solid(assets, "fascia", Vec3::new(0.78, 0.78, 0.76), 0.5, 0.04);
     let gutter = solid(assets, "gutter", Vec3::new(0.06, 0.062, 0.065), 0.3, 0.05);
     let interior = solid(assets, "interior", Vec3::new(0.05, 0.045, 0.04), 0.9, 0.04);
@@ -198,7 +207,7 @@ pub fn build(assets: &mut AssetStore, textures: &Path) -> (Vec<Part>, Vec3, Vec3
         assets,
         &|v, i| {
             for o in OPENINGS {
-                quad(v, i, Vec3::new(o.x1, o.y0, FZ + 0.115), Vec3::new(o.x0 - o.x1, 0.0, 0.0), Vec3::new(0.0, o.y1 - o.y0, 0.0), Vec3::NEG_Z);
+                quad(v, i, Vec3::new(o.x1, o.y0, GLASS_Z), Vec3::new(o.x0 - o.x1, 0.0, 0.0), Vec3::new(0.0, o.y1 - o.y0, 0.0), Vec3::NEG_Z);
             }
         },
         glass,

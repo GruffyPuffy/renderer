@@ -27,7 +27,8 @@ struct Globals {
     sh: array<vec4<f32>, 9>,     // irradiance SH (divided by pi), env space
     occluders: array<vec4<f32>, 64>,       // canopy/hedge "sky occluder" spheres: xyz, radius
     occluder_opacity: array<vec4<f32>, 16>,
-    counts: vec4<u32>,           // x: occluder count
+    counts: vec4<u32>,           // x: occluder count, y: planar reflection available
+    refl_view_proj: mat4x4<f32>, // planar reflection camera (window glass)
 }
 
 @group(0) @binding(0) var<uniform> G: Globals;

@@ -64,24 +64,23 @@
       } },
 
     // ---------------------------------------------------------------- trees
-    // Procedural trees grown from species presets; leaves are ambientCG atlases (CC0).
-    { "type": "tree", "species": "birch", "position": [-7.0, 0, 1.5], "seed": 11,
-      "leaves": { "atlas": "LeafSet014" } },
-    { "type": "tree", "species": "birch", "position": [-10.5, 0, -3.5], "seed": 5, "scale": 0.9,
-      "leaves": { "atlas": "LeafSet014" } },
-    { "type": "tree", "species": "apple", "position": [6.2, 0, -2.5], "seed": 3, "fruit": 120,
-      "bark": { "texture": "bark_brown_02", "scale_m": 1.0, "tint": [0.8, 0.8, 0.8] },
-      "leaves": { "atlas": "LeafSet022", "tint": [0.75, 0.85, 0.7] } },
-    { "type": "tree", "species": "oak", "position": [-12.0, 0, -16.5], "seed": 21, "wind": 0.5,
-      "bark": { "texture": "jolcham_oak_bark_01", "scale_m": 1.5 },
-      "leaves": { "atlas": "LeafSet016" } },
-    // Photoscanned Norway spruce rather than the old procedural cones.
-    { "type": "model", "asset": "fir_sapling_medium", "variant": 0,
-      "position": [10.8, 0, -15.2], "scale": 0.95, "wind": 0.25, "lod_distance": 0,
-      "canopy_occluder": true },
-    { "type": "model", "asset": "fir_sapling_medium", "variant": 1,
-      "position": [7.4, 0, -17.0], "scale": 0.92, "wind": 0.25, "lod_distance": 0,
-      "canopy_occluder": true },
+    // Reuse the natural photoscans from villa. Scale and yaw variants keep them from
+    // reading as duplicated assets while preserving their much better silhouettes.
+    { "type": "model", "asset": "tree_small_02", "position": [-7.0, 0, 1.5],
+      "yaw_deg": 12, "scale": 0.95, "wind": 0.8, "canopy_occluder": true,
+      "plant_clearance": 0.4, "grass_clearance": [0.12, 0.06] },
+    { "type": "model", "asset": "tree_small_02", "position": [-10.5, 0, -4.5],
+      "yaw_deg": 145, "scale": 0.82, "wind": 0.75, "canopy_occluder": true,
+      "plant_clearance": 0.4 },
+    { "type": "model", "asset": "island_tree_02", "position": [6.4, -0.09, -2.5],
+      "yaw_deg": -90, "scale": 1.15, "wind": 0.8, "canopy_occluder": true,
+      "plant_clearance": 0.4 },
+    { "type": "model", "asset": "island_tree_02", "position": [-11.6, -0.09, -16.1],
+      "yaw_deg": 38, "scale": 1.22, "wind": 0.75, "canopy_occluder": true,
+      "plant_clearance": 0.4 },
+    { "type": "model", "asset": "tree_small_02", "position": [10.8, 0, -15.6],
+      "yaw_deg": 220, "scale": 0.76, "wind": 0.72, "canopy_occluder": true,
+      "plant_clearance": 0.4 },
 
     // ---------------------------------------------------------------- furniture and stone
     { "type": "model", "asset": "wooden_picnic_table", "position": [5.2, 0, -0.2], "yaw_deg": 75 },

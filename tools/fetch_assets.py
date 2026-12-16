@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Download the CC0 assets used by the garden files from Poly Haven.
+"""Download the CC0 assets used by the garden files from Poly Haven and ambientCG.
 
-Usage: python3 tools/fetch_assets.py [--garden NAME|FILE ...] [--model-res 2k] [--tex-res 4k] [--hdri-res 8k]
+Usage: python3 tools/fetch_assets.py [--garden NAME|FILE ...] [--model-res 2k] [--tex-res 4k]
+                                     [--hdri-res 8k] [--atlas-res 2K]
 
 The asset list is read from the garden files (default: every gardens/*.jsonc): model "asset" /
-"assets", material "texture" and environment "hdri" names are Poly Haven asset ids.
-All assets are CC0 (https://polyhaven.com/license).
+"assets", material "texture" and environment "hdri" names are Poly Haven asset ids; leaf
+"atlas" names are ambientCG ids (e.g. LeafSet016). All assets are CC0
+(https://polyhaven.com/license, https://ambientcg.com/license).
 """
 import argparse
 import glob
@@ -14,6 +16,7 @@ import os
 import re
 import sys
 import urllib.request
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 API = "https://api.polyhaven.com"
@@ -21,6 +24,8 @@ PROJECT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__
 ROOT = os.path.join(PROJECT, "assets")
 UA = {"User-Agent": "garden-renderer-asset-fetcher/1.0"}
 # Poly Haven map key -> (local name, format)
+# ambientCG map suffix -> local name
+ACG_MAPS = {"Color": "color.jpg", "Opacity": "opacity.jpg", "NormalGL": "normal.jpg", "Roughness": "rough.jpg"}
 TEX_MAPS = {"Diffuse": ("diff", "jpg"), "nor_gl": ("nor", "png"), "arm": ("arm", "jpg"), "Displacement": ("disp", "png")}
 
 
@@ -67,8 +72,8 @@ def garden_files(names):
 
 
 def collect(paths):
-    """Poly Haven ids referenced by the garden files: (hdris, models, textures)."""
-    hdris, models, textures = set(), set(), set()
+    """Asset ids referenced by the garden files: (hdris, models, textures, atlases)."""
+    hdris, models, textures, atlases = set(), set(), set(), set()
 
     def walk(v):
         if isinstance(v, dict):
@@ -81,6 +86,8 @@ def collect(paths):
                     models.update(a for a in x if isinstance(a, str))
                 elif k == "texture" and isinstance(x, str):
                     textures.add(x)
+                elif k == "atlas" and isinstance(x, str):
+                    atlases.add(x)
                 else:
                     walk(x)
         elif isinstance(v, list):
@@ -89,7 +96,7 @@ def collect(paths):
 
     for p in paths:
         walk(load_jsonc(p))
-    return sorted(hdris), sorted(models), sorted(textures)
+    return sorted(hdris), sorted(models), sorted(textures), sorted(atlases)
 
 
 def get_json(url):
@@ -144,21 +151,45 @@ def jobs_for(args, hdris, models, textures):
     return jobs
 
 
+def fetch_atlas(atlas, res):
+    """ambientCG leaf atlas: download the zip and keep the maps the renderer uses."""
+    dest = os.path.join(ROOT, "textures", atlas)
+    if all(os.path.exists(os.path.join(dest, f)) for f in ACG_MAPS.values()):
+        return
+    os.makedirs(dest, exist_ok=True)
+    zpath = os.path.join(dest, "download.zip")
+    download(f"https://ambientcg.com/get?file={atlas}_{res}-JPG.zip", zpath)
+    with zipfile.ZipFile(zpath) as z:
+        for name in z.namelist():
+            for suffix, local in ACG_MAPS.items():
+                if name.endswith(f"_{suffix}.jpg"):
+                    with z.open(name) as src, open(os.path.join(dest, local), "wb") as out:
+                        out.write(src.read())
+    os.remove(zpath)
+    missing = [f for f in ACG_MAPS.values() if not os.path.exists(os.path.join(dest, f))]
+    if missing:
+        sys.exit(f"ambientCG {atlas}: missing maps {missing}")
+    print("  ok", os.path.relpath(dest, ROOT), flush=True)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--garden", action="append", default=[], help="garden name or file (repeatable; default: all)")
     p.add_argument("--model-res", default="2k")
     p.add_argument("--tex-res", default="4k")
     p.add_argument("--hdri-res", default="8k")
+    p.add_argument("--atlas-res", default="2K", help="ambientCG resolution (1K, 2K, 4K)")
     args = p.parse_args()
     paths = garden_files(args.garden)
-    hdris, models, textures = collect(paths)
+    hdris, models, textures, atlases = collect(paths)
     print("gardens:", ", ".join(os.path.relpath(p, PROJECT) for p in paths))
-    print(f"  hdris: {hdris}\n  models: {models}\n  textures: {textures}")
+    print(f"  hdris: {hdris}\n  models: {models}\n  textures: {textures}\n  leaf atlases: {atlases}")
     jobs = jobs_for(args, hdris, models, textures)
     print(f"{len(jobs)} files, {sum(j[2] for j in jobs) / 1e6:.0f} MB -> {os.path.normpath(ROOT)}")
     with ThreadPoolExecutor(8) as ex:
         for fut in [ex.submit(download, *j) for j in jobs]:
+            fut.result()
+        for fut in [ex.submit(fetch_atlas, a, args.atlas_res) for a in atlases]:
             fut.result()
     print("done")
 

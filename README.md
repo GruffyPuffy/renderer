@@ -17,16 +17,18 @@ Vulkan, Metal or DX12. It was developed on an RTX 4070 SUPER, where it runs at a
 at 1080p.
 
 ```sh
-python3 tools/fetch_assets.py      # ~1.3 GB of CC0 assets from Poly Haven into assets/ (git-ignored)
+python3 tools/fetch_assets.py      # ~2 GB of CC0 assets from Poly Haven and ambientCG into assets/ (git-ignored)
 cargo run --release                # interactive window, default garden (villa)
 cargo run --release -- --list-gardens
-cargo run --release -- --garden courtyard          # by name (gardens/courtyard.jsonc) ...
+cargo run --release -- --garden swedish            # by name (gardens/swedish.jsonc) ...
 cargo run --release -- --garden ~/my_garden.jsonc  # ... or by path
 ```
 
 The asset script reads the garden files and fetches every model, texture and HDRI they reference
 (`--garden NAME` limits it to one garden). It is incremental: files that are already downloaded are
-skipped. Use `--tex-res 2k` or `--hdri-res 4k` for smaller downloads.
+skipped. Use `--tex-res 2k`, `--hdri-res 4k` or `--atlas-res 1K` for smaller downloads.
+Generated textures (birch bark, leaf and needle sprays) are cached in `assets/generated/` on the first
+run.
 
 Screenshots without a window:
 
@@ -71,6 +73,9 @@ A garden is a JSONC file (JSON with comments and trailing commas) in `gardens/`.
 | `wall` | a textured wall between two points, with optional coping |
 | `stepping_stones` | stones along a Bezier curve |
 | `house` | a parametric house with openings (windows and doors), a roof and optional real glass reflections |
+| `cottage` | a Swedish timber cottage: Falu-red board-and-batten siding, white corner boards and window surrounds, glazing bars, a panelled door with granite steps, gable roof, chimney, gutters |
+| `tree` | a procedurally grown tree (`birch`, `apple`, `oak`, `spruce`) with leaf sprays built from an ambientCG leaf atlas, optional apples |
+| `fence` | a white picket fence along a polyline, with gaps for gates |
 | `scatter` | plants scattered randomly on a surface, inside an optional shape, kept clear of earlier objects |
 
 [`gardens/villa.jsonc`](gardens/villa.jsonc) documents every field. Unknown fields are reported as
@@ -100,6 +105,14 @@ The renderer only sees the resulting `Scene` and does not need to change.
 - **Window reflections:** real planar reflections. The scene is re-rendered from a camera mirrored in
   the glass plane, using an oblique near plane to clip the house, into a 1280×720 target with its own
   sparser lawn. It only renders when the facade is in view.
+- **Swedish cottage:** a parametric *falurött med vita knutar* house: vertical boards with battens
+  around the window and door surrounds, white corner boards, two-casement windows with glazing bars,
+  curtains, a panelled door with a lantern, granite steps and real reflections in the front windows.
+- **Procedural trees:** silver birch, apple, oak and Norway spruce grown recursively from species
+  presets (phyllotaxis, tropism, root flare). The bark tubes use parallel-transport frames. Foliage is
+  alpha-tested leaf-spray cards whose textures are composed at load time from ambientCG single-leaf
+  atlases; spruce needles are drawn procedurally. There are three crown-depth shade groups, wind sway,
+  and generated white birch bark with lenticels and a dark fissured base.
 - **Hedge:** about 390k individually instanced leaves with depth AO and wind.
 - **Vegetation and props:** Poly Haven glTF trees, plants and bench with alpha-tested leaves,
   translucency and wind sway.
@@ -123,5 +136,5 @@ Code:
 ## License
 
 The code is under the MIT license; see [LICENSE](LICENSE). The assets are not included in this
-repository. They are downloaded from [Poly Haven](https://polyhaven.com) and are
-[CC0](https://polyhaven.com/license).
+repository. They are downloaded from [Poly Haven](https://polyhaven.com) and
+[ambientCG](https://ambientcg.com) (leaf atlases), both [CC0](https://polyhaven.com/license).

@@ -180,6 +180,9 @@ pub enum Object {
     Wall(WallSpec),
     SteppingStones(StonesSpec),
     House(HouseSpec),
+    Cottage(CottageSpec),
+    Tree(TreeSpec),
+    Fence(FenceSpec),
     Scatter(ScatterSpec),
 }
 
@@ -358,6 +361,226 @@ pub struct ScatterSpec {
     #[serde(default = "one")]
     pub flutter: f32,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Species {
+    /// Silver birch (Betula pendula): slender white trunk, weeping twigs.
+    Birch,
+    /// Apple (Malus domestica): short trunk, gnarled spreading crown.
+    Apple,
+    /// Pedunculate oak (Quercus robur): massive trunk, wide crooked limbs.
+    Oak,
+    /// Norway spruce (Picea abies): conical conifer, whorled limbs with hanging branchlets;
+    /// needle sprays are generated (no atlas).
+    Spruce,
+}
+
+/// Procedurally grown tree.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TreeSpec {
+    pub species: Species,
+    pub position: [f32; 3],
+    #[serde(default)]
+    pub yaw_deg: f32,
+    /// Overall size relative to the species' typical garden size.
+    #[serde(default = "one")]
+    pub scale: f32,
+    /// Shape seed (defaults to one drawn from the garden seed).
+    #[serde(default)]
+    pub seed: Option<u64>,
+    /// Bark texture; may be omitted for birch (a white birch bark is generated).
+    #[serde(default)]
+    pub bark: Option<MaterialSpec>,
+    #[serde(default)]
+    pub leaves: LeafSpec,
+    /// Apples hanging in the crown.
+    #[serde(default)]
+    pub fruit: u32,
+    #[serde(default = "d_tree_wind")]
+    pub wind: f32,
+    #[serde(default = "one")]
+    pub flutter: f32,
+    #[serde(default = "yes")]
+    pub canopy_occluder: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeafSpec {
+    /// ambientCG leaf atlas id (assets/textures/<id>/color.jpg, opacity.jpg, normal.jpg).
+    /// Required for deciduous species; spruce needles are generated.
+    #[serde(default)]
+    pub atlas: Option<String>,
+    /// Leaves in the atlas: columns, rows.
+    #[serde(default = "d_grid")]
+    pub grid: [u32; 2],
+    /// Length of one leaf spray, the twig card composed from the atlas (defaults per species).
+    #[serde(default)]
+    pub size_m: Option<f32>,
+    /// Multiplies the species' leaf count.
+    #[serde(default = "one")]
+    pub density: f32,
+    #[serde(default = "white")]
+    pub tint: [f32; 3],
+}
+
+impl Default for LeafSpec {
+    fn default() -> Self {
+        Self { atlas: None, grid: d_grid(), size_m: None, density: 1.0, tint: [1.0; 3] }
+    }
+}
+
+/// Picket fence (staket) along a polyline.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FenceSpec {
+    pub points: Vec<[f32; 2]>,
+    #[serde(default = "d_fence_h")]
+    pub height: f32,
+    #[serde(default = "d_post_spacing")]
+    pub post_spacing: f32,
+    /// Centre-to-centre distance of the pickets.
+    #[serde(default = "d_picket_spacing")]
+    pub picket_spacing: f32,
+    #[serde(default = "d_picket_w")]
+    pub picket_width: f32,
+    /// Openings along the fence: `[distance from the start, width]`.
+    #[serde(default)]
+    pub gaps: Vec<[f32; 2]>,
+    #[serde(default = "d_fence_mat")]
+    pub material: MaterialSpec,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WallSide {
+    /// The facade (faces -z at yaw 0).
+    #[default]
+    Front,
+    Back,
+    /// -x end (gable) at yaw 0.
+    Left,
+    /// +x end (gable).
+    Right,
+}
+
+/// Swedish timber cottage: board-and-batten siding (Falu red), white corner boards, window
+/// surrounds and glazing bars, gable roof with white barge boards, chimney.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CottageSpec {
+    /// Centre of the front wall's outer face at ground level.
+    pub position: [f32; 2],
+    /// 0: the front faces -z (the house extends towards +z).
+    #[serde(default)]
+    pub yaw_deg: f32,
+    pub width: f32,
+    pub depth: f32,
+    pub eave_height: f32,
+    #[serde(default = "d_pitch")]
+    pub roof_pitch_deg: f32,
+    #[serde(default = "d_cottage_overhang")]
+    pub overhang: f32,
+    #[serde(default = "d_cottage_overhang")]
+    pub gable_overhang: f32,
+    #[serde(default = "d_wall_t")]
+    pub wall_thickness: f32,
+    #[serde(default = "d_cottage_plinth")]
+    pub plinth_height: f32,
+    /// Vertical battens over the boards (lockpanel): `[spacing, width, depth]`.
+    #[serde(default = "d_battens")]
+    pub battens: Option<[f32; 3]>,
+    #[serde(default = "d_corner_w")]
+    pub corner_board_width: f32,
+    #[serde(default = "d_trim_w")]
+    pub trim_width: f32,
+    /// Front-window glass mirrors the scene (planar reflection; one house per garden).
+    #[serde(default = "yes")]
+    pub reflections: bool,
+    pub windows: Vec<WindowSpec>,
+    #[serde(default)]
+    pub doors: Vec<DoorSpec>,
+    /// `[x, z, width, depth]` from the front-wall centre; reaches above the ridge.
+    #[serde(default)]
+    pub chimney: Option<[f32; 4]>,
+    pub materials: CottageMaterials,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowSpec {
+    #[serde(default)]
+    pub wall: WallSide,
+    /// Centre along the wall from its middle (positive = right when facing the wall).
+    pub x: f32,
+    pub width: f32,
+    pub bottom: f32,
+    pub top: f32,
+    /// Casements side by side.
+    #[serde(default = "d_casements")]
+    pub casements: u32,
+    /// Panes stacked in each casement (glazing bars between them).
+    #[serde(default = "d_rows")]
+    pub rows: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoorSpec {
+    #[serde(default)]
+    pub wall: WallSide,
+    pub x: f32,
+    #[serde(default = "d_door_w")]
+    pub width: f32,
+    #[serde(default = "d_door_h")]
+    pub height: f32,
+    /// Linear RGB of the door leaf.
+    #[serde(default = "d_door_col")]
+    pub color: [f32; 3],
+    /// Granite steps up to the threshold.
+    #[serde(default = "d_steps")]
+    pub steps: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CottageMaterials {
+    pub walls: MaterialSpec,
+    pub roof: MaterialSpec,
+    pub plinth: MaterialSpec,
+    /// Corner boards, window surrounds, barge boards (white).
+    #[serde(default = "d_trim_mat")]
+    pub trim: MaterialSpec,
+    pub chimney: MaterialSpec,
+    /// Door steps.
+    pub steps: MaterialSpec,
+}
+
+fn d_tree_wind() -> f32 { 0.8 }
+fn d_grid() -> [u32; 2] { [3, 2] }
+fn d_fence_h() -> f32 { 0.95 }
+fn d_post_spacing() -> f32 { 2.0 }
+fn d_picket_spacing() -> f32 { 0.12 }
+fn d_picket_w() -> f32 { 0.07 }
+fn d_fence_mat() -> MaterialSpec {
+    MaterialSpec { texture: None, scale_m: 2.0, tint: [0.78, 0.78, 0.75], roughness: Some(0.6), f0: 0.04 }
+}
+fn d_trim_mat() -> MaterialSpec {
+    MaterialSpec { texture: None, scale_m: 2.0, tint: [0.8, 0.8, 0.77], roughness: Some(0.55), f0: 0.04 }
+}
+fn d_cottage_overhang() -> f32 { 0.4 }
+fn d_cottage_plinth() -> f32 { 0.4 }
+fn d_battens() -> Option<[f32; 3]> { Some([0.2, 0.045, 0.022]) }
+fn d_corner_w() -> f32 { 0.15 }
+fn d_trim_w() -> f32 { 0.1 }
+fn d_casements() -> u32 { 2 }
+fn d_rows() -> u32 { 3 }
+fn d_door_w() -> f32 { 0.95 }
+fn d_door_h() -> f32 { 2.05 }
+fn d_door_col() -> [f32; 3] { [0.75, 0.75, 0.72] }
+fn d_steps() -> u32 { 2 }
 
 fn d_seed() -> u64 { 42 }
 fn one() -> f32 { 1.0 }

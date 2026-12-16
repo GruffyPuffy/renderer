@@ -132,6 +132,9 @@ pub fn build_scene(spec: &GardenSpec, assets: &mut AssetStore, root: &Path) -> R
             Object::Wall(_) => "wall".into(),
             Object::SteppingStones(_) => "stepping_stones".into(),
             Object::House(_) => "house".into(),
+            Object::Cottage(_) => "cottage".into(),
+            Object::Tree(t) => format!("tree '{:?}'", t.species).to_lowercase(),
+            Object::Fence(_) => "fence".into(),
             Object::Scatter(s) => format!("scatter {:?}", s.assets),
         };
         let r: Result<()> = match obj {
@@ -140,6 +143,9 @@ pub fn build_scene(spec: &GardenSpec, assets: &mut AssetStore, root: &Path) -> R
             Object::Wall(w) => Ok(super::wall::build(&mut ctx, w)),
             Object::SteppingStones(s) => Ok(super::stones::build(&mut ctx, s)),
             Object::House(h) => Ok(super::house::build(&mut ctx, h)),
+            Object::Cottage(c) => Ok(super::cottage::build(&mut ctx, c)),
+            Object::Tree(t) => super::tree::build(&mut ctx, t),
+            Object::Fence(f) => Ok(super::fence::build(&mut ctx, f)),
             Object::Scatter(s) => super::scatter::build(&mut ctx, s),
         };
         r.with_context(|| format!("object #{n} ({what})"))?;

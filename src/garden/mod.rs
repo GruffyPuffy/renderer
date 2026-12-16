@@ -3,15 +3,20 @@
 //!
 //! Adding a new kind of object: add a variant to [`spec::Object`], write a builder module that
 //! emits geometry/instances into the [`build::BuildContext`], and dispatch to it in `build.rs`.
+mod bark;
 pub mod build;
+mod cottage;
+mod fence;
 pub mod ground_map;
 mod hedge;
 mod house;
+mod leafspray;
 mod mesh;
 mod model;
 mod scatter;
 pub mod spec;
 mod stones;
+mod tree;
 mod wall;
 
 use anyhow::{Context, Result};

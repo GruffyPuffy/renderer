@@ -19,7 +19,7 @@ struct GrassParams {
     max_blades: u32,
     dims: vec2<u32>,
     exclusion_count: u32,
-    _pad: u32,
+    height: f32,
 }
 
 // ------------------------------------------------------------------------------- compute
@@ -27,6 +27,15 @@ struct GrassParams {
 @group(1) @binding(1) var<storage, read_write> args: DrawArgs;
 @group(1) @binding(2) var<uniform> GP: GrassParams;
 @group(1) @binding(3) var<storage, read> exclusions: array<vec4<f32>>; // xz centre, radius, softness
+@group(1) @binding(4) var ground_map: texture_2d<f32>;                    // r: lawn signed distance
+@group(1) @binding(5) var s_map: sampler;
+
+// Positive inside the lawn (metres to the lawn edge).
+fn lawn_sd(p: vec2<f32>) -> f32 {
+    let uv = ground_uv(p);
+    if (!on_ground_map(uv)) { return -1.0; }
+    return textureSampleLevel(ground_map, s_map, uv, 0.0).r;
+}
 
 fn in_frustum(c: vec3<f32>, r: f32) -> bool {
     for (var i = 0; i < 6; i++) {
@@ -74,7 +83,7 @@ fn cs_generate(@builtin(global_invocation_id) gid: vec3<u32>) {
     var species = 0.0;                       // 0 fescue, 1 meadow/rye, 2 dead blade
     if (rs > 0.55) { species = 1.0; }
     if (rs > 0.94) { species = 2.0; }
-    var h = 0.062 * (0.65 + 0.7 * r5) * (0.8 + 0.4 * patchn) * (0.88 + 0.24 * fine);
+    var h = GP.height * (0.65 + 0.7 * r5) * (0.8 + 0.4 * patchn) * (0.88 + 0.24 * fine);
     if (species == 1.0) { h *= 0.92; }
     if (species == 2.0) { h *= 0.6; }
     if (r2 > 0.985) { h *= 1.6; }
@@ -86,7 +95,7 @@ fn cs_generate(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // No striping: blades flop in random directions, with a faint bias from the last cut.
     var lean = r3 * 2.0 * PI;
-    let bias = select(PI * 0.5, -PI * 0.5, (i32(floor((p2.x - GARDEN_X0) / 0.8)) % 2) == 0);
+    let bias = select(PI * 0.5, -PI * 0.5, (i32(floor((p2.x - GP.origin.x) / 0.8)) % 2) == 0);
     if (u2f(hash_u(seed + 10u)) < 0.12) { lean = bias + (r3 - 0.5) * 1.5; }
     var bend = 0.3 + 0.5 * u2f(hash_u(seed + 6u));
     if (species == 0.0) { bend *= 0.8; }

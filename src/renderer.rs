@@ -3,7 +3,7 @@ use crate::assets::{self, AssetStore, ImageData, TexKind};
 use crate::camera::Camera;
 use crate::env::{self, EnvData, Ibl};
 use crate::gpu::{self, Tex};
-use crate::scene::{self, Scene};
+use crate::garden::{self, GardenSpec, Scene};
 use anyhow::Result;
 use glam::{Mat4, Vec3};
 use std::path::{Path, PathBuf};
@@ -15,14 +15,11 @@ const CASCADES: usize = 4;
 const SHADOW_DEPTH_RANGE: f32 = 200.0;
 const MAX_BLADES: u32 = 5_000_000;
 const BLOOM_LEVELS: usize = 6;
-const GRASS_CELL: f32 = 0.0065;
 /// Planar reflection (window glass): fixed-size target, separate grass buffer.
 const REFL_W: u32 = 1280;
 const REFL_H: u32 = 720;
 const MAX_REFL_BLADES: u32 = 1_500_000;
 const REFL_GRASS_LOD: f32 = 1.6;
-const SCENE_SHADOW_CENTRE: Vec3 = Vec3::new(-0.5, 4.0, -1.0);
-const SCENE_SHADOW_RADIUS: f32 = 22.0;
 
 fn frustum_planes(vp: Mat4) -> [[f32; 4]; 6] {
     let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
@@ -72,6 +69,8 @@ struct Globals {
     occluder_opacity: [[f32; 4]; 16],
     counts: [u32; 4],
     refl_view_proj: [[f32; 4]; 4],
+    ground_map: [f32; 4],
+    ground_scale: [f32; 4],
 }
 
 #[repr(C)]
@@ -93,7 +92,7 @@ struct GrassParams {
     max_blades: u32,
     dims: [u32; 2],
     exclusion_count: u32,
-    _pad: u32,
+    height: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -230,6 +229,13 @@ pub struct Renderer {
     prev_view_proj: Mat4,
     reset_history: bool,
     pub grass_lod: f32,
+    ground_map_xf: [f32; 4],
+    ground_scale: [f32; 4],
+}
+
+/// Storage buffers must not be empty.
+fn non_empty<T: bytemuck::Zeroable + Copy>(v: &[T]) -> Vec<T> {
+    if v.is_empty() { vec![T::zeroed()] } else { v.to_vec() }
 }
 
 fn rotate_y(d: Vec3, c: f32, s: f32) -> Vec3 {
@@ -318,27 +324,29 @@ impl Renderer {
         w: u32,
         h: u32,
         root: &Path,
+        spec: &GardenSpec,
     ) -> Result<Self> {
         let t0 = std::time::Instant::now();
         // ------------------------------------------------------------ CPU loading in parallel
-        let env_path = root.join("assets/hdri/suburban_garden.hdr");
+        let env_path = root.join("assets/hdri").join(format!("{}.hdr", spec.environment.hdri));
         let env_thread = std::thread::spawn(move || env::load_env(&env_path));
         let mut store = AssetStore::default();
-        let scene = scene::build_scene(&mut store, root)?;
-        let tex_dir = root.join("assets/textures");
-        // Ground textures (fixed slots).
+        let scene = garden::build_scene(spec, &mut store, root)?;
+        let grass_lod = scene.grass.lod_distance;
+        // Ground textures (fixed slots: lawn, soil, paving).
+        let (lawn, soil, paving) = (&scene.ground.lawn.0, &scene.ground.soil.0, &scene.ground.paving.0);
         let ground_reqs: Vec<(PathBuf, TexKind)> = vec![
-            (tex_dir.join("leafy_grass/diff.jpg"), TexKind::Srgb),
-            (tex_dir.join("leafy_grass/nor.png"), TexKind::Normal),
-            (tex_dir.join("leafy_grass/arm.jpg"), TexKind::Linear),
-            (tex_dir.join("brown_mud_leaves_01/diff.jpg"), TexKind::Srgb),
-            (tex_dir.join("brown_mud_leaves_01/nor.png"), TexKind::Normal),
-            (tex_dir.join("brown_mud_leaves_01/arm.jpg"), TexKind::Linear),
-            (tex_dir.join("brown_mud_leaves_01/disp.png"), TexKind::Linear),
-            (tex_dir.join("stone_pavers/diff.jpg"), TexKind::Srgb),
-            (tex_dir.join("stone_pavers/nor.png"), TexKind::Normal),
-            (tex_dir.join("stone_pavers/arm.jpg"), TexKind::Linear),
-            (tex_dir.join("stone_pavers/disp.png"), TexKind::Linear),
+            (lawn.join("diff.jpg"), TexKind::Srgb),
+            (lawn.join("nor.png"), TexKind::Normal),
+            (lawn.join("arm.jpg"), TexKind::Linear),
+            (soil.join("diff.jpg"), TexKind::Srgb),
+            (soil.join("nor.png"), TexKind::Normal),
+            (soil.join("arm.jpg"), TexKind::Linear),
+            (soil.join("disp.png"), TexKind::Linear),
+            (paving.join("diff.jpg"), TexKind::Srgb),
+            (paving.join("nor.png"), TexKind::Normal),
+            (paving.join("arm.jpg"), TexKind::Linear),
+            (paving.join("disp.png"), TexKind::Linear),
         ];
         let ground_ids: Vec<usize> = ground_reqs.into_iter().map(|(p, k)| store.texture(p, k, None, 4096)).collect();
         log::info!("decoding {} textures...", store.tex_requests.len());
@@ -392,6 +400,27 @@ impl Renderer {
 
         let ibl = env::build_ibl(&device, &queue, &env_data);
 
+        // Ground map: signed distances to lawn / paving / soil (see garden::ground_map).
+        let gmap = &scene.ground_map;
+        let ground_map = gpu::upload_mips(
+            &device,
+            &queue,
+            "ground map",
+            gmap.w,
+            gmap.h,
+            wgpu::TextureFormat::Rgba16Float,
+            8,
+            &[bytemuck::cast_slice(&gmap.to_rgba16f()).to_vec()],
+        );
+        let map_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ground map"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let ground_map_xf = [gmap.origin.x, gmap.origin.y, 1.0 / (gmap.w as f32 * gmap.texel), 1.0 / (gmap.h as f32 * gmap.texel)];
+        let ground_scale = [scene.ground.lawn.1, scene.ground.soil.1, scene.ground.paving.1, 0.0];
+
         // ------------------------------------------------------------ layouts
         let vf = S::VERTEX | S::FRAGMENT;
         let lit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -428,6 +457,8 @@ impl Renderer {
         });
         let mut ground_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..11).map(|i| gpu::float_tex_entry(i, S::FRAGMENT)).collect();
         ground_entries.push(gpu::sampler_entry(11, S::FRAGMENT, wgpu::SamplerBindingType::Filtering));
+        ground_entries.push(gpu::float_tex_entry(12, S::FRAGMENT));
+        ground_entries.push(gpu::sampler_entry(13, S::FRAGMENT, wgpu::SamplerBindingType::Filtering));
         let ground_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ground"),
             entries: &ground_entries,
@@ -539,7 +570,7 @@ impl Renderer {
         let vbuf = gpu::buffer_init(&device, "vertices", bytemuck::cast_slice(&store.vertices), wgpu::BufferUsages::VERTEX);
         let ibuf = gpu::buffer_init(&device, "indices", bytemuck::cast_slice(&store.indices), wgpu::BufferUsages::INDEX);
         let inst_buf =
-            gpu::buffer_init(&device, "instances", bytemuck::cast_slice(&scene.instances), wgpu::BufferUsages::STORAGE);
+            gpu::buffer_init(&device, "instances", bytemuck::cast_slice(&non_empty(&scene.instances)), wgpu::BufferUsages::STORAGE);
         let inst_bg = gpu::bind_group(&device, "instances", &storage_layout, &[(0, inst_buf.as_entire_binding())]);
         log::info!("meshes: {} vertices, {} indices", store.vertices.len(), store.indices.len());
 
@@ -611,7 +642,7 @@ impl Renderer {
 
         // ------------------------------------------------------------ hedge
         let hedge_mod = gpu::shader(&device, "hedge", &[globals_src, lighting_src, include_str!("shaders/hedge.wgsl")]);
-        let leaf_buf = gpu::buffer_init(&device, "leaves", bytemuck::cast_slice(&scene.leaves), wgpu::BufferUsages::STORAGE);
+        let leaf_buf = gpu::buffer_init(&device, "leaves", bytemuck::cast_slice(&non_empty(&scene.leaves)), wgpu::BufferUsages::STORAGE);
         let leaf_bg = gpu::bind_group(&device, "leaves", &storage_layout, &[(0, leaf_buf.as_entire_binding())]);
         let p_hedge = make_pipeline(&device, base("hedge", &pl_storage, &hedge_mod, "vs_hedge", Some("fs_hedge"), &[], false, &[]));
         let p_hedge_shadow =
@@ -620,20 +651,18 @@ impl Renderer {
         // ------------------------------------------------------------ grass
         let gen_mod = gpu::shader(&device, "grass gen", &[globals_src, include_str!("shaders/grass_gen.wgsl")]);
         let grass_mod = gpu::shader(&device, "grass", &[globals_src, lighting_src, include_str!("shaders/grass.wgsl")]);
-        let dims = [
-            ((scene::GARDEN_X1 - scene::GARDEN_X0) / GRASS_CELL).ceil() as u32,
-            ((scene::GARDEN_Z1 - scene::GARDEN_Z0) / GRASS_CELL).ceil() as u32,
-        ];
+        let gs = &scene.grass;
+        let dims = [(gs.size.x / gs.cell).ceil() as u32, (gs.size.y / gs.cell).ceil() as u32];
         let grass_params = GrassParams {
-            origin: [scene::GARDEN_X0, scene::GARDEN_Z0],
-            cell: GRASS_CELL,
+            origin: gs.origin.into(),
+            cell: gs.cell,
             max_blades: MAX_BLADES,
             dims,
             exclusion_count: scene.exclusions.len() as u32,
-            _pad: 0,
+            height: gs.height,
         };
         let gp_buf = gpu::buffer_init(&device, "grass params", bytemuck::bytes_of(&grass_params), wgpu::BufferUsages::UNIFORM);
-        let excl_buf = gpu::buffer_init(&device, "exclusions", bytemuck::cast_slice(&scene.exclusions), wgpu::BufferUsages::STORAGE);
+        let excl_buf = gpu::buffer_init(&device, "exclusions", bytemuck::cast_slice(&non_empty(&scene.exclusions)), wgpu::BufferUsages::STORAGE);
         let blade_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("blades"),
             size: MAX_BLADES as u64 * 48,
@@ -659,6 +688,8 @@ impl Renderer {
                 (1, grass_args.as_entire_binding()),
                 (2, gp_buf.as_entire_binding()),
                 (3, excl_buf.as_entire_binding()),
+                (4, R::TextureView(&ground_map.view)),
+                (5, R::Sampler(&map_sampler)),
             ],
         );
         let bg_grass_clamp = gpu::bind_group(
@@ -695,6 +726,8 @@ impl Renderer {
                     (1, refl_grass_args.as_entire_binding()),
                     (2, refl_gp_buf.as_entire_binding()),
                     (3, excl_buf.as_entire_binding()),
+                    (4, R::TextureView(&ground_map.view)),
+                    (5, R::Sampler(&map_sampler)),
                 ],
             ),
             clamp: gpu::bind_group(
@@ -719,6 +752,8 @@ impl Renderer {
         let mut ground_res: Vec<(u32, R)> =
             ground_ids.iter().enumerate().map(|(i, &id)| (i as u32, R::TextureView(&textures[id].view))).collect();
         ground_res.push((11, R::Sampler(&aniso)));
+        ground_res.push((12, R::TextureView(&ground_map.view)));
+        ground_res.push((13, R::Sampler(&map_sampler)));
         let ground_bg = gpu::bind_group(&device, "ground", &ground_layout, &ground_res);
         let p_ground = make_pipeline(&device, base("ground", &pl_ground, &ground_mod, "vs_ground", Some("fs_ground"), &[], false, &[]));
         let sky_mod = gpu::shader(&device, "sky", &[globals_src, lighting_src, include_str!("shaders/sky.wgsl")]);
@@ -861,7 +896,9 @@ impl Renderer {
             time: 0.0,
             prev_view_proj: Mat4::IDENTITY,
             reset_history: true,
-            grass_lod: 2.8,
+            grass_lod,
+            ground_map_xf,
+            ground_scale,
         };
         r.leaf_count = r.scene.leaves.len() as u32;
         drop(env_data);
@@ -1099,8 +1136,9 @@ impl Renderer {
             if c == CASCADES - 1 {
                 // The last cascade covers the whole scene, so off-screen areas (seen in the
                 // window reflections) still get shadows.
-                centre = SCENE_SHADOW_CENTRE;
-                radius = SCENE_SHADOW_RADIUS;
+                let (lo, hi) = self.scene.bounds;
+                centre = (lo + hi) * 0.5;
+                radius = (hi - lo).length() * 0.5;
             }
             radius = (radius * 4.0).ceil() / 4.0;
             let t = 2.0 * radius / SHADOW_RES as f32;
@@ -1123,18 +1161,26 @@ impl Renderer {
         // ---- frustum planes (unjittered)
         let frustum = frustum_planes(vp_nj);
 
-        // ---- planar reflection camera for the window glass (mirror about z = GLASS_Z)
-        let gz = crate::house::GLASS_Z;
-        let facade_lo = Vec3::new(crate::house::X0, 0.0, gz - 0.2);
-        let facade_hi = Vec3::new(crate::house::X1, crate::house::EAVE_Y, gz + 0.01);
-        self.refl_active = cam.pos.z < gz - 0.02 && aabb_visible(&frustum, facade_lo, facade_hi);
+        // ---- planar reflection camera for the window glass (mirror about the glass plane)
+        let mirror = self.scene.mirror.unwrap_or(garden::MirrorPlane {
+            normal: Vec3::Z,
+            d_glass: 0.0,
+            d_clip: 0.0,
+            lo: Vec3::ZERO,
+            hi: Vec3::ZERO,
+        });
+        let mn = mirror.normal;
+        self.refl_active = self.scene.mirror.is_some()
+            && mn.dot(cam.pos) > mirror.d_glass + 0.02
+            && aabb_visible(&frustum, mirror.lo, mirror.hi);
         let fwd = cam.forward();
-        let r_pos = Vec3::new(cam.pos.x, cam.pos.y, 2.0 * gz - cam.pos.z);
-        let r_view = glam::camera::rh::view::look_to_mat4(r_pos, Vec3::new(fwd.x, fwd.y, -fwd.z), Vec3::Y);
+        let r_pos = cam.pos - 2.0 * (mn.dot(cam.pos) - mirror.d_glass) * mn;
+        let r_fwd = fwd - 2.0 * mn.dot(fwd) * mn;
+        let r_up = Vec3::Y - 2.0 * mn.dot(Vec3::Y) * mn;
+        let r_view = glam::camera::rh::view::look_to_mat4(r_pos, r_fwd, r_up);
         // Oblique near plane (Lengyel) just in front of the facade, so the house itself is clipped
         // away. Reverse-Z: z_clip = w_clip - k * dist_to_plane gives depth 1 at the plane, less beyond.
-        let clip_z = crate::house::FZ - 0.02;
-        let plane_view = r_view.inverse().transpose() * glam::Vec4::new(0.0, 0.0, -1.0, clip_z);
+        let plane_view = r_view.inverse().transpose() * mn.extend(-mirror.d_clip);
         let mut pt = proj_nj.transpose();
         pt.z_axis = pt.w_axis - plane_view * 0.4;
         let r_proj = pt.transpose();
@@ -1185,6 +1231,8 @@ impl Renderer {
             occluder_opacity: occ_op,
             counts: [self.scene.occluders.len() as u32, self.refl_active as u32, 0, 0],
             refl_view_proj: r_vp.to_cols_array_2d(),
+            ground_map: self.ground_map_xf,
+            ground_scale: self.ground_scale,
         };
         if self.refl_active {
             let mut rg = self.globals;

@@ -18,11 +18,15 @@ at 1080p.
 
 ```sh
 python3 tools/fetch_assets.py      # ~1.3 GB of CC0 assets from Poly Haven into assets/ (git-ignored)
-cargo run --release                # interactive window
+cargo run --release                # interactive window, default garden (villa)
+cargo run --release -- --list-gardens
+cargo run --release -- --garden courtyard          # by name (gardens/courtyard.jsonc) ...
+cargo run --release -- --garden ~/my_garden.jsonc  # ... or by path
 ```
 
-The asset script is incremental: it skips files that are already downloaded. Use `--tex-res 2k` or
-`--hdri-res 4k` for smaller downloads.
+The asset script reads the garden files and fetches every model, texture and HDRI they reference
+(`--garden NAME` limits it to one garden). It is incremental: files that are already downloaded are
+skipped. Use `--tex-res 2k` or `--hdri-res 4k` for smaller downloads.
 
 Screenshots without a window:
 
@@ -31,7 +35,8 @@ cargo run --release -- --headless --shot out.png --size 3840x2160 --frames 64 \
     --cam 0.5,0.45,-2,-20,-12      # x,y,z,yaw°,pitch°
 ```
 
-Other flags: `--fov deg`, `--sun-yaw deg` (rotates the HDRI and sun), `--ev stops`,
+The camera, sun and exposure come from the garden file; `--cam`, `--fov`, `--sun-yaw` and `--ev`
+override them. Other flags: `--fov deg`, `--sun-yaw deg` (rotates the HDRI and sun), `--ev stops`,
 `--no-taa`, `--no-ssao`, `--no-bloom`, `--debug 1|2|3` (direct / indirect / AO).
 
 ## Controls
@@ -45,8 +50,40 @@ Other flags: `--fov deg`, `--sun-yaw deg` (rotates the HDRI and sun), `--ev stop
 | `-` / `=` | exposure |
 | T / O / B | toggle TAA / SSAO / bloom |
 | P or F12 | screenshot to `screenshots/` |
-| R | reset camera |
+| R | reset camera to the garden's start view |
 | Esc | quit |
+
+## Garden files
+
+A garden is a JSONC file (JSON with comments and trailing commas) in `gardens/`. It has these parts:
+
+- **environment:** the HDRI, its rotation (the sun) and the exposure.
+- **camera:** the start view.
+- **ground:** the ground surfaces. Lawn, soil and paving areas are rects, polygons or circles, with
+  optional wavy edges, painted in order.
+- **grass:** blade height and density.
+- **objects:** a list of typed objects.
+
+| `type` | What it is |
+|---|---|
+| `model` | a Poly Haven glTF placed at a position (trees, furniture), with wind, canopy occlusion and grass clearance |
+| `hedge` | a clipped hedge between two points (instanced leaves, chosen faces) |
+| `wall` | a textured wall between two points, with optional coping |
+| `stepping_stones` | stones along a Bezier curve |
+| `house` | a parametric house with openings (windows and doors), a roof and optional real glass reflections |
+| `scatter` | plants scattered randomly on a surface, inside an optional shape, kept clear of earlier objects |
+
+[`gardens/villa.jsonc`](gardens/villa.jsonc) documents every field. Unknown fields are reported as
+errors with line numbers.
+
+To add an object type:
+
+1. Add a variant to `Object` in `src/garden/spec.rs`.
+2. Write a builder module in `src/garden/` that emits meshes, instances, leaves, occluders or grass
+   exclusions through `BuildContext`.
+3. Call it from `build_scene` in `src/garden/build.rs`.
+
+The renderer only sees the resulting `Scene` and does not need to change.
 
 ## What's in it
 
@@ -66,12 +103,22 @@ Other flags: `--fov deg`, `--sun-yaw deg` (rotates the HDRI and sun), `--ev stop
 - **Hedge:** about 390k individually instanced leaves with depth AO and wind.
 - **Vegetation and props:** Poly Haven glTF trees, plants and bench with alpha-tested leaves,
   translucency and wind sway.
-- **Ground:** parallax-occlusion-mapped pavers and soil beds.
+- **Ground:** parallax-occlusion-mapped pavers and soil beds. The layout is baked from the garden file
+  into a signed-distance "ground map" texture, which the ground and grass shaders share.
 - **Occlusion:** analytic canopy and hedge sky occlusion plus SSAO with multi-bounce.
 - **Post-processing:** TAA with sharpening, bloom, auto-exposure, AgX tonemapping and aerial haze.
 
-Code: `src/renderer.rs` (frame graph), `src/scene.rs` (layout), `src/env.rs` (HDRI/IBL),
-`src/house.rs` (house), `src/assets.rs` (glTF/textures), `src/shaders/*.wgsl`.
+Code:
+
+- `src/garden/`: garden files.
+  - `spec.rs`: the format.
+  - `build.rs`: turns a spec into a `Scene`.
+  - `ground_map.rs`: the surface distance field.
+  - One builder per object type.
+- `src/renderer.rs`: the frame graph.
+- `src/env.rs`: HDRI and IBL.
+- `src/assets.rs`: glTF and textures.
+- `src/shaders/*.wgsl`: the shaders.
 
 ## License
 

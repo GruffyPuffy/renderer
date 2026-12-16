@@ -13,11 +13,17 @@
 @group(2) @binding(9) var patio_arm: texture_2d<f32>;
 @group(2) @binding(10) var patio_disp: texture_2d<f32>;
 @group(2) @binding(11) var s_aniso: sampler;
+@group(2) @binding(12) var ground_map: texture_2d<f32>;
+@group(2) @binding(13) var s_map: sampler;
 
 const GROUND_EXTENT: f32 = 250.0;
-const LAWN_SCALE: f32 = 2.0;
-const BED_SCALE: f32 = 2.2;
-const PATIO_SCALE: f32 = 3.0;
+
+// Signed distances (positive inside) to the lawn, paving and soil areas; -1 off the map.
+fn ground_sd(xz: vec2<f32>) -> vec3<f32> {
+    let uv = ground_uv(xz);
+    if (!on_ground_map(uv)) { return vec3<f32>(-1.0); }
+    return textureSampleLevel(ground_map, s_map, uv, 0.0).rgb;
+}
 
 struct GrOut {
     @builtin(position) clip: vec4<f32>,
@@ -87,10 +93,14 @@ fn fs_ground(in: GrOut) -> GOut {
     let dx = dpdx(xz);
     let dy = dpdy(xz);
 
-    let in_x = xz.x > GARDEN_X0 && xz.x < GARDEN_X1;
-    let in_garden = in_x && xz.y > GARDEN_Z0 - 0.5 && xz.y < PATIO_Z1;
-    let is_patio = in_x && xz.y >= GARDEN_Z1 && xz.y < PATIO_Z1;
-    let lsd = lawn_sd(xz);
+    let LAWN_SCALE = G.ground_scale.x;
+    let BED_SCALE = G.ground_scale.y;
+    let PATIO_SCALE = G.ground_scale.z;
+    let gsd = ground_sd(xz);
+    let lsd = gsd.x;
+    // Outside every area: plain turf underlay (no blades, no covering).
+    let in_garden = max(gsd.x, max(gsd.y, gsd.z)) > -0.005;
+    let is_patio = gsd.y > 0.0;
     let lawn_w = select(smoothstep(-0.015, 0.02, lsd), 1.0, !in_garden);
 
     var albedo = vec3<f32>(0.0);
@@ -110,7 +120,7 @@ fn fs_ground(in: GrOut) -> GOut {
         ao = arm.r;
         rough = arm.g;
         // Darken the strip along the lawn edge (soil/moss in the joint).
-        albedo *= mix(0.55, 1.0, smoothstep(0.0, 0.08, xz.y));
+        albedo *= mix(0.55, 1.0, smoothstep(0.0, 0.08, gsd.y));
     } else {
         // Soil of the borders.
         var bed_col = vec3<f32>(0.0);

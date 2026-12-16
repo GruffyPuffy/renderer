@@ -1,0 +1,105 @@
+// Villa garden: a Swedish back garden behind a rendered two-storey house.
+//
+// Garden files are JSON with comments and trailing commas (JSONC). Units are metres and
+// degrees. The ground is the plane y = 0 and 2D points are written [x, z]. The default camera
+// looks towards -z, so here the lawn is at -z and the house at +z (behind the start position).
+//
+// Run with:  cargo run --release -- --garden villa
+// Assets referenced here (model "asset", "texture", "hdri") are fetched by tools/fetch_assets.py.
+{
+  "name": "Villa garden",
+  "description": "Lawn with mixed borders, two trees, beech hedges, a brick wall and the house",
+  "seed": 42,
+
+  "environment": {
+    "hdri": "suburban_garden",   // Poly Haven HDRI: sky, sun and image-based lighting
+    "yaw_deg": 280,              // rotates the HDRI (and so the sun) around the garden
+    "exposure_ev": 0,
+    "wind": 1.0,                 // wind strength for trees and plants (the lawn stays still)
+  },
+
+  // Start position; R in the viewer returns here.
+  "camera": { "position": [0, 1.65, 3], "yaw_deg": 0, "pitch_deg": -6.9, "fov_deg": 55 },
+
+  "ground": {
+    // Texture sets for the three ground surfaces; scale_m is the size of one repeat.
+    "materials": {
+      "lawn":   { "texture": "leafy_grass",         "scale_m": 2.0 },  // seen between the blades
+      "soil":   { "texture": "brown_mud_leaves_01", "scale_m": 2.2 },
+      "paving": { "texture": "stone_pavers",        "scale_m": 3.0 },
+    },
+    "resolution_m": 0.02,
+    // Areas are painted in order; later ones cover earlier ones. Shapes: "rect" [[x0,z0],[x1,z1]],
+    // "polygon" [[x,z], ...] or "circle" {"center": [x,z], "radius": r}. "wobble" gives a
+    // hand-cut, wavy edge. Outside every area the ground is plain turf without grass blades.
+    "areas": [
+      { "surface": "soil",   "rect": [[-7.5, -14.5], [7.5, 0]] },                     // borders
+      { "surface": "lawn",   "rect": [[-6.35, -12.7], [6.75, 0.6]],
+        "wobble": { "amplitude": 0.25, "wavelength": 7, "seed": 3 } },
+      { "surface": "paving", "rect": [[-7.5, 0], [7.5, 6]] },                         // patio
+    ],
+  },
+
+  // Swedish lawn: fine fescue + meadow grass, 4-8 cm.
+  "grass": { "height_m": 0.062, "cell_m": 0.0065, "lod_distance": 2.8 },
+
+  "objects": [
+    // ---------------------------------------------------------------- trees and furniture
+    { "type": "model", "asset": "tree_small_02", "position": [-4.3, 0, -10.2], "yaw_deg": 8.6,
+      "wind": 0.8, "canopy_occluder": true, "plant_clearance": 0.35, "grass_clearance": [0.09, 0.05] },
+    { "type": "model", "asset": "island_tree_02", "position": [6.4, -0.09, -12.6], "yaw_deg": -90,
+      "scale": 1.15, "wind": 0.8, "canopy_occluder": true, "plant_clearance": 0.35 },
+    { "type": "model", "asset": "painted_wooden_bench", "position": [-3.3, 0, -7.4], "yaw_deg": 14.3 },
+
+    // ---------------------------------------------------------------- hardscape
+    // Stepping stones from the patio to the bench along a Bezier curve (control points).
+    { "type": "stepping_stones", "path": [[0.45, -0.6], [0.1, -5], [-2.9, -6.6]], "count": 8,
+      "radius_x": [0.24, 0.29], "radius_z": [0.19, 0.23],
+      "material": { "texture": "rock_pitted_mossy", "scale_m": 0.9, "tint": [0.55, 0.53, 0.5], "roughness": 1.0 } },
+
+    // Brick boundary wall on the right with a stone coping.
+    { "type": "wall", "from": [7.7, -15], "to": [7.7, 6], "height": 2.0, "thickness": 0.3,
+      "material": { "texture": "brick_wall_02", "scale_m": 2.5 },
+      "coping": { "height": 0.07, "overhang": 0.05,
+                  "material": { "texture": "rock_pitted_mossy", "scale_m": 1.5, "tint": [0.32, 0.3, 0.27], "roughness": 0.8 } } },
+
+    // Clipped hedges. "front" is the side to the left of from->to; list only the visible faces.
+    { "type": "hedge", "from": [-7.5, -14.475], "to": [7.6, -14.475], "height": 1.9, "thickness": 0.95,
+      "faces": ["front", "top"] },
+    { "type": "hedge", "from": [-7.975, 5.95], "to": [-7.975, -14.95], "height": 1.95, "thickness": 0.95,
+      "faces": ["front", "top", "start"] },
+
+    // ---------------------------------------------------------------- house
+    // position: centre of the facade at ground level. yaw 0 = facade faces -z. Opening "x" is
+    // measured along the facade from its centre (world +x at yaw 0).
+    { "type": "house", "position": [-0.75, 6], "yaw_deg": 0,
+      "width": 18.5, "depth": 8, "eave_height": 5.6, "roof_pitch_deg": 38,
+      "overhang": 0.45, "gable_overhang": 0.3, "wall_thickness": 0.3, "plinth_height": 0.45,
+      "reflections": true,       // real planar reflections in the glass
+      "lantern": [3.14, 2.125],
+      "openings": [
+        { "x": 0.75,  "width": 4.0, "bottom": 0.06, "top": 2.35, "panes": 2, "sill": false },  // sliding doors
+        { "x": -4.75, "width": 2.2, "bottom": 0.85, "top": 2.35, "panes": 2, "transom": 1.95 },
+        { "x": 6.05,  "width": 2.2, "bottom": 0.85, "top": 2.35, "panes": 2, "transom": 1.95 },
+        { "x": -4.75, "width": 1.4, "bottom": 3.25, "top": 4.75 },
+        { "x": 0.75,  "width": 1.8, "bottom": 3.25, "top": 4.75, "panes": 2 },
+        { "x": 6.05,  "width": 1.4, "bottom": 3.25, "top": 4.75 },
+      ],
+      "materials": {
+        "walls":  { "texture": "painted_plaster_wall", "scale_m": 2.0, "tint": [1.0, 0.86, 0.7] },
+        "roof":   { "texture": "clay_roof_tiles_02",   "scale_m": 2.5 },
+        "plinth": { "texture": "brick_wall_02",        "scale_m": 2.5, "tint": [0.75, 0.72, 0.7] },
+        "sills":  { "texture": "rock_pitted_mossy",    "scale_m": 1.5, "tint": [0.45, 0.43, 0.4], "roughness": 0.8 },
+      } },
+
+    // ---------------------------------------------------------------- planting
+    // Scatter groups are planted in order, each keeping clear of earlier plants. "margin" is the
+    // minimum distance inside the surface (away from the lawn edge, the patio, hedges...).
+    { "type": "scatter", "assets": ["fern_02"], "variants": true, "count": 22,
+      "scale": [1.7, 2.4], "radius": 0.45, "margin": 0.3, "wind": 1.0, "flutter": 1.5 },
+    { "type": "scatter", "assets": ["shrub_04"], "count": 10, "scale": [2.2, 3.0], "radius": 0.5,
+      "within": { "rect": [[6.9, -12], [7.35, -0.6]] }, "margin": 0.05, "wind": 0.7 },
+    { "type": "scatter", "assets": ["periwinkle_plant"], "variants": true, "count": 140,
+      "scale": [1.1, 1.6], "radius": 0.2, "margin": 0.12, "wind": 0.6 },
+  ],
+}

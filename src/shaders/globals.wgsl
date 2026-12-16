@@ -29,6 +29,8 @@ struct Globals {
     occluder_opacity: array<vec4<f32>, 16>,
     counts: vec4<u32>,           // x: occluder count, y: planar reflection available
     refl_view_proj: mat4x4<f32>, // planar reflection camera (window glass)
+    ground_map: vec4<f32>,       // ground map origin xz, 1/size xz
+    ground_scale: vec4<f32>,     // texture repeat (m): lawn, soil, paving
 }
 
 @group(0) @binding(0) var<uniform> G: Globals;
@@ -95,25 +97,12 @@ fn wind_at(p: vec2<f32>, t: f32) -> vec2<f32> {
     return dir * G.wind.z * gust;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Garden layout (mirrored in src/scene.rs). Ground is y = 0, the patio is z > 0.
-const GARDEN_X0: f32 = -7.5;
-const GARDEN_X1: f32 = 7.5;
-const GARDEN_Z0: f32 = -14.0;
-const GARDEN_Z1: f32 = 0.0;
-const PATIO_Z1: f32 = 6.0;
-
-fn bed_left(z: f32) -> f32 { return 1.15 + 0.25 * sin(z * 0.9 + 1.0) + 0.1 * sin(z * 2.3); }
-fn bed_back(x: f32) -> f32 { return 1.3 + 0.3 * sin(x * 0.7) + 0.1 * sin(x * 2.1 + 2.0); }
-fn bed_right(z: f32) -> f32 { return 0.75 + 0.15 * sin(z * 1.1 + 0.5); }
-
-// Positive inside the lawn (approximate distance in metres to the lawn edge).
-fn lawn_sd(p: vec2<f32>) -> f32 {
-    let a = p.x - (GARDEN_X0 + bed_left(p.y));
-    let b = (GARDEN_X1 - bed_right(p.y)) - p.x;
-    let c = p.y - (GARDEN_Z0 + bed_back(p.x));
-    let d = GARDEN_Z1 - p.y;
-    return min(min(a, b), min(c, d));
+// Ground map (see src/garden/ground_map.rs): uv of a world xz position, and whether it is on the map.
+fn ground_uv(xz: vec2<f32>) -> vec2<f32> {
+    return (xz - G.ground_map.xy) * G.ground_map.zw;
+}
+fn on_ground_map(uv: vec2<f32>) -> bool {
+    return all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
 }
 
 fn rotate_y(d: vec3<f32>, c: f32, s: f32) -> vec3<f32> {

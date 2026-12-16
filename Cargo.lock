@@ -621,6 +621,8 @@ dependencies = [
  "log",
  "pollster",
  "rayon",
+ "serde",
+ "serde_json",
  "wgpu",
  "winit",
 ]

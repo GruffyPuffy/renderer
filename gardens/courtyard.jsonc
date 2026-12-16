@@ -1,0 +1,68 @@
+// Courtyard: a small walled garden with a round lawn, a central tree and a gravel-free stone path.
+// A compact second example of the garden format (see villa.jsonc for the full documentation).
+//
+// Run with:  cargo run --release -- --garden courtyard
+{
+  "name": "Courtyard",
+  "description": "Walled courtyard with a round lawn, a tree in a planted bed and a stone path",
+  "seed": 7,
+
+  "environment": { "hdri": "suburban_garden", "yaw_deg": 200, "exposure_ev": 0, "wind": 0.8 },
+
+  "camera": { "position": [0, 1.65, 7.2], "yaw_deg": 0, "pitch_deg": -12, "fov_deg": 60 },
+
+  "ground": {
+    "materials": {
+      "lawn":   { "texture": "leafy_grass",         "scale_m": 2.0 },
+      "soil":   { "texture": "brown_mud_leaves_01", "scale_m": 2.2 },
+      "paving": { "texture": "stone_pavers",        "scale_m": 3.0 },
+    },
+    "areas": [
+      // Planted border all around, inside the walls.
+      { "surface": "soil", "rect": [[-6, -6], [6, 8]] },
+      // Round lawn with a slightly irregular, hand-cut edge.
+      { "surface": "lawn", "circle": { "center": [0, 0], "radius": 4.3 },
+        "wobble": { "amplitude": 0.12, "wavelength": 5, "seed": 11 } },
+      // Paved terrace by the entrance and a path into the lawn.
+      { "surface": "paving", "rect": [[-6, 5], [6, 8]] },
+      { "surface": "paving", "polygon": [[-0.7, 5], [0.7, 5], [0.55, 3.6], [-0.55, 3.6]] },
+      // Planted bed around the tree (painted last so it cuts into the lawn).
+      { "surface": "soil", "circle": { "center": [0.3, -0.6], "radius": 1.25 },
+        "wobble": { "amplitude": 0.08, "wavelength": 3, "seed": 2 } },
+    ],
+  },
+
+  "grass": { "height_m": 0.055 },
+
+  "objects": [
+    { "type": "model", "asset": "island_tree_02", "position": [0.3, 0, -0.6], "yaw_deg": 30,
+      "wind": 0.8, "canopy_occluder": true, "plant_clearance": 0.3 },
+    { "type": "model", "asset": "painted_wooden_bench", "position": [-2.6, 0, 5.9], "yaw_deg": 180 },
+
+    // Brick walls on three sides with a stone coping; a hedge closes the back.
+    { "type": "wall", "from": [6.15, -6.3], "to": [6.15, 8], "height": 2.3, "thickness": 0.3,
+      "material": { "texture": "brick_wall_02", "scale_m": 2.5 },
+      "coping": { "height": 0.07, "overhang": 0.05,
+                  "material": { "texture": "rock_pitted_mossy", "scale_m": 1.5, "tint": [0.32, 0.3, 0.27], "roughness": 0.8 } } },
+    { "type": "wall", "from": [-6.15, 8], "to": [-6.15, -6.3], "height": 2.3, "thickness": 0.3,
+      "material": { "texture": "brick_wall_02", "scale_m": 2.5 },
+      "coping": { "height": 0.07, "overhang": 0.05,
+                  "material": { "texture": "rock_pitted_mossy", "scale_m": 1.5, "tint": [0.32, 0.3, 0.27], "roughness": 0.8 } } },
+    { "type": "wall", "from": [-6.3, 8.15], "to": [6.3, 8.15], "height": 2.3, "thickness": 0.3,
+      "material": { "texture": "brick_wall_02", "scale_m": 2.5 },
+      "coping": { "height": 0.07, "overhang": 0.05,
+                  "material": { "texture": "rock_pitted_mossy", "scale_m": 1.5, "tint": [0.32, 0.3, 0.27], "roughness": 0.8 } } },
+    { "type": "hedge", "from": [-6.0, -6.0], "to": [6.0, -6.0], "height": 1.8, "thickness": 0.9,
+      "faces": ["front", "top"] },
+
+    { "type": "scatter", "assets": ["periwinkle_plant"], "variants": true, "count": 40,
+      "scale": [1.1, 1.5], "radius": 0.2, "margin": 0.05,
+      "within": { "circle": { "center": [0.3, -0.6], "radius": 1.25 } }, "wind": 0.6 },
+    { "type": "scatter", "assets": ["fern_02"], "variants": true, "count": 18,
+      "scale": [1.6, 2.2], "radius": 0.45, "margin": 0.25, "wind": 1.0, "flutter": 1.5 },
+    { "type": "scatter", "assets": ["shrub_04"], "count": 8, "scale": [2.0, 2.8], "radius": 0.5,
+      "margin": 0.3, "wind": 0.7 },
+    { "type": "scatter", "assets": ["periwinkle_plant"], "variants": true, "count": 90,
+      "scale": [1.1, 1.6], "radius": 0.2, "margin": 0.12, "wind": 0.6 },
+  ],
+}

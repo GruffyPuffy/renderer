@@ -1,10 +1,9 @@
 mod assets;
 mod camera;
 mod env;
+mod garden;
 mod gpu;
-mod house;
 mod renderer;
-mod scene;
 
 use anyhow::{Context, Result};
 use camera::Camera;
@@ -26,22 +25,60 @@ struct Args {
     size: (u32, u32),
     camera: Camera,
     settings: Settings,
+    garden: garden::GardenSpec,
+    /// Start camera of the garden (R resets to it).
+    home: Camera,
+}
+
+/// Camera and settings from the garden file.
+fn spec_view(g: &garden::GardenSpec) -> (Camera, Settings) {
+    let c = &g.camera;
+    let cam = Camera {
+        pos: glam::Vec3::from(c.position),
+        yaw: c.yaw_deg.to_radians(),
+        pitch: c.pitch_deg.to_radians(),
+        fov_y: c.fov_deg.to_radians(),
+        ..Camera::default()
+    };
+    let e = &g.environment;
+    let s = Settings { env_yaw: e.yaw_deg.to_radians(), exposure_ev: e.exposure_ev, wind: e.wind, ..Settings::default() };
+    (cam, s)
 }
 
 fn parse_args() -> Result<Args> {
-    let mut a = Args {
-        headless: false,
-        shot: None,
-        frames: 48,
-        size: (1920, 1080),
-        camera: Camera::default(),
-        settings: Settings::default(),
-    };
-    let mut it = std::env::args().skip(1);
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let root = root_dir();
+    // The garden is loaded first so the other options can override its camera and settings.
+    let mut garden_arg = garden::DEFAULT_GARDEN.to_string();
+    for (i, a) in argv.iter().enumerate() {
+        match a.as_str() {
+            "--garden" => garden_arg = argv.get(i + 1).context("--garden needs a name or path")?.clone(),
+            "--list-gardens" => {
+                for (name, desc) in garden::list(&root) {
+                    println!("{name:16} {desc}");
+                }
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+    }
+    let path = garden::resolve(&root, &garden_arg);
+    if !path.exists() {
+        let names: Vec<String> = garden::list(&root).into_iter().map(|g| g.0).collect();
+        anyhow::bail!("garden '{garden_arg}' not found ({}); available: {}", path.display(), names.join(", "));
+    }
+    let spec = garden::load(&path)?;
+    log::info!("garden: {} ({})", spec.name, path.display());
+    let (camera, settings) = spec_view(&spec);
+    let mut a = Args { headless: false, shot: None, frames: 48, size: (1920, 1080), camera, settings, garden: spec, home: camera };
+    let mut it = argv.into_iter();
     while let Some(arg) = it.next() {
         let mut val = || it.next().context("missing value");
         match arg.as_str() {
             "--headless" => a.headless = true,
+            "--garden" => {
+                val()?;
+            }
             "--shot" => a.shot = Some(PathBuf::from(val()?)),
             "--frames" => a.frames = val()?.parse()?,
             "--size" => {
@@ -65,8 +102,10 @@ fn parse_args() -> Result<Args> {
             "--no-bloom" => a.settings.bloom = false,
             "-h" | "--help" => {
                 println!(
-                    "garden [--headless --shot out.png --frames N] [--size WxH] [--cam x,y,z,yaw,pitch] [--fov deg] \
-                     [--sun-yaw deg] [--ev stops] [--no-taa] [--no-ssao] [--no-bloom]"
+                    "garden [--garden NAME|FILE] [--list-gardens] [--headless --shot out.png --frames N] [--size WxH] \
+                     [--cam x,y,z,yaw,pitch] [--fov deg] [--sun-yaw deg] [--ev stops] [--no-taa] [--no-ssao] [--no-bloom]\n\
+                     Gardens are JSONC files in gardens/ (default: {}).",
+                    garden::DEFAULT_GARDEN
                 );
                 std::process::exit(0);
             }
@@ -118,7 +157,7 @@ fn run_headless(args: Args) -> Result<()> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let (_adapter, device, queue) = pollster::block_on(request_device(&instance, None))?;
     let (w, h) = args.size;
-    let mut r = Renderer::new(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, w, h, &root_dir())?;
+    let mut r = Renderer::new(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, w, h, &root_dir(), &args.garden)?;
     let shot = args.shot.unwrap_or_else(|| PathBuf::from("screenshots/headless.png"));
     let t0 = Instant::now();
     for i in 0..args.frames {
@@ -175,7 +214,7 @@ impl App {
             color_space: Default::default(),
         };
         surface.configure(&device, &config);
-        let renderer = Renderer::new(device, queue, format, config.width, config.height, &root_dir())?;
+        let renderer = Renderer::new(device, queue, format, config.width, config.height, &root_dir(), &self.args.garden)?;
         window.request_redraw();
         self.gfx = Some(Gfx { window, surface, config, renderer });
         self.last = Instant::now();
@@ -296,7 +335,7 @@ impl ApplicationHandler for App {
                             KeyCode::KeyB => s.bloom = !s.bloom,
                             KeyCode::F12 | KeyCode::KeyP => self.shot_request = true,
                             KeyCode::KeyR => {
-                                self.args.camera = Camera::default();
+                                self.args.camera = self.args.home;
                                 self.speed = 1.5;
                                 if let Some(g) = &mut self.gfx {
                                     g.renderer.reset_history();
@@ -361,7 +400,7 @@ fn main() -> Result<()> {
     let args = parse_args()?;
     let root = root_dir();
     anyhow::ensure!(
-        root.join("assets/hdri/suburban_garden.hdr").exists(),
+        root.join("assets").exists(),
         "assets not found in {}; download them first with: python3 tools/fetch_assets.py",
         root.join("assets").display()
     );

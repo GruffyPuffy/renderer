@@ -336,7 +336,7 @@ impl ApplicationHandler for App {
                             KeyCode::F12 | KeyCode::KeyP => self.shot_request = true,
                             KeyCode::KeyR => {
                                 self.args.camera = self.args.home;
-                                self.speed = 1.5;
+                                self.speed = 4.0;
                                 if let Some(g) = &mut self.gfx {
                                     g.renderer.reset_history();
                                 }
@@ -417,7 +417,7 @@ fn main() -> Result<()> {
         fps_timer: Instant::now(),
         fps_frames: 0,
         shot_request: false,
-        speed: 1.5,
+        speed: 4.0,
     };
     el.run_app(&mut app)?;
     Ok(())

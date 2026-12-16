@@ -16,13 +16,22 @@
 @group(2) @binding(12) var ground_map: texture_2d<f32>;
 @group(2) @binding(13) var s_map: sampler;
 
-const GROUND_EXTENT: f32 = 250.0;
-
 // Signed distances (positive inside) to the lawn, paving and soil areas; -1 off the map.
 fn ground_sd(xz: vec2<f32>) -> vec3<f32> {
     let uv = ground_uv(xz);
     if (!on_ground_map(uv)) { return vec3<f32>(-1.0); }
     return textureSampleLevel(ground_map, s_map, uv, 0.0).rgb;
+}
+
+fn garden_height(xz: vec2<f32>) -> f32 {
+    if (G.relief.x <= 0.0) { return 0.0; }
+    let sd = ground_sd(xz);
+    let paving = smoothstep(-0.03, 0.08, sd.y);
+    let inside = smoothstep(-0.04, 0.06, max(sd.x, max(sd.y, sd.z)));
+    let p = xz / max(G.relief.y, 0.5);
+    let broad = fbm(p * 0.42) - 0.5;
+    let long = 0.55 * sin(p.x * 1.7 + p.y * 0.45) * (0.65 + 0.35 * value_noise(p * 0.8));
+    return G.relief.x * (broad * 0.7 + long) * inside * (1.0 - paving);
 }
 
 struct GrOut {
@@ -38,8 +47,21 @@ fn vs_ground(@builtin(vertex_index) vi: u32) -> GrOut {
         vec2<f32>(-1.0, -1.0), vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, -1.0),
         vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, 1.0),
     );
-    let c = corners[vi] * GROUND_EXTENT;
-    let wp = vec3<f32>(c.x, 0.0, c.y);
+    let nx = 64u;
+    let quad = vi / 6u;
+    let gx = quad % nx;
+    let gy = quad / nx;
+    let local = corners[vi % 6u];
+    let cell = (vec2<f32>(f32(gx), f32(gy)) + local * 0.5 + 0.5) / f32(nx);
+    let uvndc = cell * 2.0 - 1.0;
+    var c = uvndc * G.ground_scale.w;
+    if (G.ground_scale.w < 0.0) {
+        let margin = -G.ground_scale.w;
+        let lo = G.ground_map.xy - vec2<f32>(margin);
+        let hi = G.ground_map.xy + 1.0 / G.ground_map.zw + vec2<f32>(margin);
+        c = mix(lo, hi, cell);
+    }
+    let wp = vec3<f32>(c.x, garden_height(c), c.y);
     var o: GrOut;
     o.clip = G.view_proj * vec4<f32>(wp, 1.0);
     o.wpos = wp;
@@ -88,6 +110,9 @@ fn tbn_normal(t: texture_2d<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, s
 @fragment
 fn fs_ground(in: GrOut) -> GOut {
     let xz = in.wpos.xz;
+    if (G.backdrop.w > 0.0 && length(xz - G.backdrop.xz) > G.backdrop.w - 0.03) {
+        discard;
+    }
     let v = normalize(G.cam_pos.xyz - in.wpos);
     let dist = length(G.cam_pos.xyz - in.wpos);
     let dx = dpdx(xz);
@@ -164,6 +189,11 @@ fn fs_ground(in: GrOut) -> GOut {
         ao = mix(bed_ao, 0.45, lawn_w * select(1.0, 0.0, !in_garden));
         ssao_strength = mix(1.0, 0.4, lawn_w);
     }
+
+    let e = 0.08;
+    let dxh = garden_height(xz + vec2<f32>(e, 0.0)) - garden_height(xz - vec2<f32>(e, 0.0));
+    let dzh = garden_height(xz + vec2<f32>(0.0, e)) - garden_height(xz - vec2<f32>(0.0, e));
+    n = normalize(n + vec3<f32>(-dxh / (2.0 * e), 0.0, -dzh / (2.0 * e)));
 
     var s = default_surface();
     s.pos = in.wpos;

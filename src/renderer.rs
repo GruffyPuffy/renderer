@@ -20,6 +20,8 @@ const REFL_W: u32 = 1280;
 const REFL_H: u32 = 720;
 const MAX_REFL_BLADES: u32 = 1_500_000;
 const REFL_GRASS_LOD: f32 = 1.6;
+const PASS_REFL: usize = CASCADES;
+const PASS_MAIN: usize = CASCADES + 1;
 
 fn frustum_planes(vp: Mat4) -> [[f32; 4]; 6] {
     let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
@@ -71,6 +73,8 @@ struct Globals {
     refl_view_proj: [[f32; 4]; 4],
     ground_map: [f32; 4],
     ground_scale: [f32; 4],
+    backdrop: [f32; 4],
+    relief: [f32; 4],
 }
 
 #[repr(C)]
@@ -227,10 +231,15 @@ pub struct Renderer {
     frame: u64,
     time: f32,
     prev_view_proj: Mat4,
+    /// Culling frusta: shadow cascades 0..3, reflection, main view.
+    pass_frusta: [[[f32; 4]; 6]; CASCADES + 2],
+    lod_cam: Vec3,
     reset_history: bool,
     pub grass_lod: f32,
     ground_map_xf: [f32; 4],
     ground_scale: [f32; 4],
+    backdrop: [f32; 4],
+    relief: [f32; 4],
 }
 
 /// Storage buffers must not be empty.
@@ -419,7 +428,12 @@ impl Renderer {
             ..Default::default()
         });
         let ground_map_xf = [gmap.origin.x, gmap.origin.y, 1.0 / (gmap.w as f32 * gmap.texel), 1.0 / (gmap.h as f32 * gmap.texel)];
-        let ground_scale = [scene.ground.lawn.1, scene.ground.soil.1, scene.ground.paving.1, 0.0];
+        let ground_scale = [
+            scene.ground.lawn.1,
+            scene.ground.soil.1,
+            scene.ground.paving.1,
+            spec.environment.ground_margin.map_or(spec.environment.ground_extent, |m| -m.max(0.0)),
+        ];
 
         // ------------------------------------------------------------ layouts
         let vf = S::VERTEX | S::FRAGMENT;
@@ -457,8 +471,8 @@ impl Renderer {
         });
         let mut ground_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..11).map(|i| gpu::float_tex_entry(i, S::FRAGMENT)).collect();
         ground_entries.push(gpu::sampler_entry(11, S::FRAGMENT, wgpu::SamplerBindingType::Filtering));
-        ground_entries.push(gpu::float_tex_entry(12, S::FRAGMENT));
-        ground_entries.push(gpu::sampler_entry(13, S::FRAGMENT, wgpu::SamplerBindingType::Filtering));
+        ground_entries.push(gpu::float_tex_entry(12, S::VERTEX_FRAGMENT));
+        ground_entries.push(gpu::sampler_entry(13, S::VERTEX_FRAGMENT, wgpu::SamplerBindingType::Filtering));
         let ground_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ground"),
             entries: &ground_entries,
@@ -584,7 +598,7 @@ impl Renderer {
                     params: [m.rough, m.metal, m.normal_scale, m.cutoff],
                     params2: [m.uv_set as f32, m.translucency, m.world_uv_scale, m.ao_strength],
                     tint: [m.trans_tint.x, m.trans_tint.y, m.trans_tint.z, m.f0],
-                    extra: [if m.planar_mirror { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                    extra: [if m.planar_mirror { 1.0 } else { 0.0 }, m.up_bias, 0.0, 0.0],
                 };
                 let ub = gpu::buffer_init(&device, &m.name, bytemuck::bytes_of(&data), wgpu::BufferUsages::UNIFORM);
                 let t = |id: Option<usize>, def: &Tex| -> wgpu::TextureView {
@@ -895,10 +909,19 @@ impl Renderer {
             frame: 0,
             time: 0.0,
             prev_view_proj: Mat4::IDENTITY,
+            pass_frusta: [[[0.0; 4]; 6]; CASCADES + 2],
+            lod_cam: Vec3::ZERO,
             reset_history: true,
             grass_lod,
             ground_map_xf,
             ground_scale,
+            backdrop: [
+                0.0,
+                0.0,
+                0.0,
+                spec.environment.backdrop_radius.unwrap_or(0.0).max(0.0),
+            ],
+            relief: spec.ground.relief.map_or([0.0; 4], |r| [r[0], r[1], 0.0, 0.0]),
         };
         r.leaf_count = r.scene.leaves.len() as u32;
         drop(env_data);
@@ -1155,11 +1178,14 @@ impl Renderer {
                 dist + SHADOW_DEPTH_RANGE * 0.5,
             );
             cascade_vp[c] = (ortho * light_view).to_cols_array_2d();
+            self.pass_frusta[c] = frustum_planes(ortho * light_view);
             texel[c] = t;
         }
 
         // ---- frustum planes (unjittered)
         let frustum = frustum_planes(vp_nj);
+        self.pass_frusta[PASS_MAIN] = frustum;
+        self.lod_cam = cam.pos;
 
         // ---- planar reflection camera for the window glass (mirror about the glass plane)
         let mirror = self.scene.mirror.unwrap_or(garden::MirrorPlane {
@@ -1233,6 +1259,8 @@ impl Renderer {
             refl_view_proj: r_vp.to_cols_array_2d(),
             ground_map: self.ground_map_xf,
             ground_scale: self.ground_scale,
+            backdrop: self.backdrop,
+            relief: self.relief,
         };
         if self.refl_active {
             let mut rg = self.globals;
@@ -1250,6 +1278,7 @@ impl Renderer {
             rg.jitter = [0.0; 4];
             rg.misc[3] = REFL_GRASS_LOD;
             rg.frustum = frustum_planes(r_vp_plain);
+            self.pass_frusta[PASS_REFL] = rg.frustum;
             rg.counts[1] = 0;
             self.refl_globals = rg;
             self.queue.write_buffer(&self.refl_globals_buf, 0, bytemuck::bytes_of(&self.refl_globals));
@@ -1258,7 +1287,7 @@ impl Renderer {
         self.prev_view_proj = vp_nj;
     }
 
-    fn draw_meshes<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, masked: bool, shadow: bool) {
+    fn draw_meshes<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, masked: bool, shadow: bool, which: usize) {
         let pipe = match (masked, shadow) {
             (false, false) => &self.p_mesh,
             (true, false) => &self.p_mesh_masked,
@@ -1269,8 +1298,14 @@ impl Renderer {
         pass.set_bind_group(1, &self.inst_bg, &[]);
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+        let planes = &self.pass_frusta[which];
         for d in &self.scene.draws {
-            for part in &self.prefabs[d.prefab].parts {
+            if !aabb_visible(planes, d.lo, d.hi) {
+                continue;
+            }
+            let dist = (self.lod_cam.clamp(d.lo, d.hi) - self.lod_cam).length();
+            let Some(&(prefab, _)) = d.lods.iter().find(|l| dist <= l.1) else { continue };
+            for part in &self.prefabs[prefab].parts {
                 let mat = &self.materials[part.material];
                 if mat.alpha_test != masked {
                     continue;
@@ -1322,8 +1357,8 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.shadow_bg0, &[(c * 256) as u32]);
-            self.draw_meshes(&mut pass, false, true);
-            self.draw_meshes(&mut pass, true, true);
+            self.draw_meshes(&mut pass, false, true, c);
+            self.draw_meshes(&mut pass, true, true, c);
             pass.set_pipeline(&self.p_hedge_shadow);
             pass.set_bind_group(1, &self.leaf_bg, &[]);
             pass.draw(0..12, 0..self.leaf_count);
@@ -1361,17 +1396,17 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.lit_bg0_refl, &[]);
-            self.draw_meshes(&mut pass, false, false);
+            self.draw_meshes(&mut pass, false, false, PASS_REFL);
             pass.set_pipeline(&self.p_hedge);
             pass.set_bind_group(1, &self.leaf_bg, &[]);
             pass.draw(0..12, 0..self.leaf_count);
-            self.draw_meshes(&mut pass, true, false);
+            self.draw_meshes(&mut pass, true, false, PASS_REFL);
             pass.set_pipeline(&self.p_grass);
             pass.set_bind_group(1, &self.refl_grass.draw, &[]);
             pass.draw_indirect(&self.refl_grass.args, 0);
             pass.set_pipeline(&self.p_ground);
             pass.set_bind_group(2, &self.ground_bg, &[]);
-            pass.draw(0..6, 0..1);
+            pass.draw(0..6 * 64 * 64, 0..1);
             pass.set_pipeline(&self.p_sky);
             pass.draw(0..3, 0..1);
         }
@@ -1392,17 +1427,17 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.lit_bg0, &[]);
-            self.draw_meshes(&mut pass, false, false);
+            self.draw_meshes(&mut pass, false, false, PASS_MAIN);
             pass.set_pipeline(&self.p_hedge);
             pass.set_bind_group(1, &self.leaf_bg, &[]);
             pass.draw(0..12, 0..self.leaf_count);
-            self.draw_meshes(&mut pass, true, false);
+            self.draw_meshes(&mut pass, true, false, PASS_MAIN);
             pass.set_pipeline(&self.p_grass);
             pass.set_bind_group(1, &self.bg_grass_draw, &[]);
             pass.draw_indirect(&self.grass_args, 0);
             pass.set_pipeline(&self.p_ground);
             pass.set_bind_group(2, &self.ground_bg, &[]);
-            pass.draw(0..6, 0..1);
+            pass.draw(0..6 * 64 * 64, 0..1);
             pass.set_pipeline(&self.p_sky);
             pass.draw(0..3, 0..1);
         }

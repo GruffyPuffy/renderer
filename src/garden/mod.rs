@@ -7,15 +7,20 @@ mod bark;
 pub mod build;
 mod cottage;
 mod fence;
+mod forest;
 pub mod ground_map;
 mod hedge;
 mod house;
 mod leafspray;
+mod lod;
+mod meadow;
 mod mesh;
 mod model;
+mod road;
 mod scatter;
 pub mod spec;
 mod stones;
+pub mod terrain;
 mod tree;
 mod wall;
 
@@ -165,9 +170,13 @@ pub struct LeafGpu {
 }
 
 pub struct Draw {
-    pub prefab: usize,
+    /// (prefab, maximum camera distance), most detailed first; all share the instances.
+    pub lods: Vec<(usize, f32)>,
     pub first_instance: u32,
     pub count: u32,
+    /// World bounds of the instances.
+    pub lo: Vec3,
+    pub hi: Vec3,
 }
 
 /// A flat reflective surface (window glass) rendered with a planar reflection.

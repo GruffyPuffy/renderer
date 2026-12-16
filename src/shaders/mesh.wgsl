@@ -13,7 +13,7 @@ struct Material {
     params: vec4<f32>,    // roughness factor, metallic factor, normal scale, alpha cutoff
     params2: vec4<f32>,   // uv set, translucency, world-space uv scale (0 = mesh uvs), ao strength
     tint: vec4<f32>,      // trans tint rgb, specular f0
-    extra: vec4<f32>,     // x: planar mirror
+    extra: vec4<f32>,     // x: planar mirror, y: normal bias towards +y
 }
 @group(2) @binding(0) var<uniform> M: Material;
 @group(2) @binding(1) var t_base: texture_2d<f32>;
@@ -104,6 +104,7 @@ fn fs_main(in: VOut, @builtin(front_facing) ff: bool) -> GOut {
 
     var ng = normalize(in.n);
     if (!ff) { ng = -ng; }
+    if (M.extra.y > 0.0) { ng = normalize(ng + vec3<f32>(0.0, M.extra.y, 0.0)); }
     var tg = in.t.xyz - ng * dot(ng, in.t.xyz);
     let tl = length(tg);
     var n = ng;

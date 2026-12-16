@@ -17,10 +17,10 @@ Vulkan, Metal or DX12. It was developed on an RTX 4070 SUPER, where it runs at a
 at 1080p.
 
 ```sh
-python3 tools/fetch_assets.py      # ~2 GB of CC0 assets from Poly Haven and ambientCG into assets/ (git-ignored)
+python3 tools/fetch_assets.py      # ~4 GB of CC0 assets from Poly Haven and ambientCG into assets/ (git-ignored)
 cargo run --release                # interactive window, default garden (villa)
 cargo run --release -- --list-gardens
-cargo run --release -- --garden swedish            # by name (gardens/swedish.jsonc) ...
+cargo run --release -- --garden villa2             # by name (gardens/villa2.jsonc) ...
 cargo run --release -- --garden ~/my_garden.jsonc  # ... or by path
 ```
 
@@ -45,8 +45,8 @@ override them. Other flags: `--fov deg`, `--sun-yaw deg` (rotates the HDRI and s
 
 | Key | Action |
 |---|---|
-| WASD, Q/E | fly in the view direction, down/up (Shift = 4× faster) |
-| Mouse wheel | adjust fly speed (0.1–10 m/s, R resets) |
+| WASD, Q/E | fly in the view direction, down/up (4 m/s, Shift = 4× faster) |
+| Mouse wheel | adjust fly speed (0.1–10 m/s, R resets it to 4 m/s) |
 | Right mouse drag | look |
 | `[` / `]` | rotate sun + environment |
 | `-` / `=` | exposure |
@@ -60,15 +60,21 @@ override them. Other flags: `--fov deg`, `--sun-yaw deg` (rotates the HDRI and s
 A garden is a JSONC file (JSON with comments and trailing commas) in `gardens/`. It has these parts:
 
 - **environment:** the HDRI, its rotation (the sun) and the exposure.
+- **environment.ground_margin:** optionally stop the rendered ground a few metres outside the
+  garden map so the lower HDRI landscape appears just beyond the fence; otherwise the default
+  `ground_extent` is a 250 m half-size.
+- **environment.backdrop_radius:** optionally place the HDRI on a finite sphere at that world-space
+  radius, giving the captured surroundings correct parallax and scale while flying.
 - **camera:** the start view.
 - **ground:** the ground surfaces. Lawn, soil and paving areas are rects, polygons or circles, with
-  optional wavy edges, painted in order.
+  optional wavy edges, painted in order. Optional `relief: [height_m, wavelength_m]` adds a subtle
+  low-frequency lawn/soil height field while paving and the house remain level.
 - **grass:** blade height and density.
 - **objects:** a list of typed objects.
 
 | `type` | What it is |
 |---|---|
-| `model` | a Poly Haven glTF placed at a position (trees, furniture), with wind, canopy occlusion and grass clearance |
+| `model` | a Poly Haven glTF placed at a position (trees, furniture), with selectable variants, automatic LODs, wind, canopy occlusion and grass clearance |
 | `hedge` | a clipped hedge between two points (instanced leaves, chosen faces) |
 | `wall` | a textured wall between two points, with optional coping |
 | `stepping_stones` | stones along a Bezier curve |
@@ -77,6 +83,10 @@ A garden is a JSONC file (JSON with comments and trailing commas) in `gardens/`.
 | `tree` | a procedurally grown tree (`birch`, `apple`, `oak`, `spruce`) with leaf sprays built from an ambientCG leaf atlas, optional apples |
 | `fence` | a white picket fence along a polyline, with gaps for gates |
 | `scatter` | plants scattered randomly on a surface, inside an optional shape, kept clear of earlier objects |
+| `terrain` | rolling terrain surrounding a flat garden hole, with optional level building pads |
+| `road` | a terrain-following gravel road with an optional grass strip |
+| `forest` | an instanced mix of photoscanned and procedural trees, with minimum spacing, exclusion areas and distance LODs |
+| `meadow` | wild-grass and flower tufts on the countryside terrain |
 
 [`gardens/villa.jsonc`](gardens/villa.jsonc) documents every field. Unknown fields are reported as
 errors with line numbers.
@@ -108,6 +118,8 @@ The renderer only sees the resulting `Scene` and does not need to change.
 - **Swedish cottage:** a parametric *falurött med vita knutar* house: vertical boards with battens
   around the window and door surrounds, white corner boards, two-casement windows with glazing bars,
   curtains, a panelled door with a lantern, granite steps and real reflections in the front windows.
+- **Swedish surroundings:** the garden uses Poly Haven's CC0 `suburban_garden` panorama and a
+  finite backdrop shell, matching the residential scale rather than a remote mountain landscape.
 - **Procedural trees:** silver birch, apple, oak and Norway spruce grown recursively from species
   presets (phyllotaxis, tropism, root flare). The bark tubes use parallel-transport frames. Foliage is
   alpha-tested leaf-spray cards whose textures are composed at load time from ambientCG single-leaf
@@ -118,6 +130,8 @@ The renderer only sees the resulting `Scene` and does not need to change.
   translucency and wind sway.
 - **Ground:** parallax-occlusion-mapped pavers and soil beds. The layout is baked from the garden file
   into a signed-distance "ground map" texture, which the ground and grass shaders share.
+- **Surroundings:** `gardens/villa2.jsonc` uses a finite, camera-height `suburban_garden` HDRI shell
+  for the real neighbourhood and a circular ground transition, avoiding remote skybox scenery.
 - **Occlusion:** analytic canopy and hedge sky occlusion plus SSAO with multi-bounce.
 - **Post-processing:** TAA with sharpening, bloom, auto-exposure, AgX tonemapping and aerial haze.
 

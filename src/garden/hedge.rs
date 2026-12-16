@@ -34,7 +34,7 @@ pub fn build(ctx: &mut BuildContext, h: &HedgeSpec) {
     ctx.add_static(core, v, i);
 
     // Soft sky occluders along the hedge.
-    let n = (len / 1.1).ceil() as usize;
+    let n = (len / 2.5).ceil() as usize;
     let r = (h.height * 0.41).max(h.thickness * 0.8);
     for k in 0..n {
         let t = (k as f32 + 0.5) / n as f32;

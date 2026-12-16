@@ -403,18 +403,33 @@ fn apple(c: Vec3, r: f32, v: &mut Vec<Vertex>, idx: &mut Vec<u32>) {
     }
 }
 
-pub fn build(ctx: &mut BuildContext, t: &TreeSpec) -> Result<()> {
+/// A grown tree: wood and foliage prefabs sharing one local frame (base at the origin).
+pub struct Grown {
+    pub wood: usize,
+    pub leaves: usize,
+    /// Height and crown bounds in local space (unscaled).
+    pub height: f32,
+    pub fmin: Vec3,
+    pub fmax: Vec3,
+    pub trunk_r: f32,
+    pub flare: f32,
+}
+
+/// Grow one tree. `detail` < 1 gives a cheaper variant for distant trees: fewer, larger
+/// sprays (same foliage area) and no twig-level tubes.
+pub fn grow(ctx: &mut BuildContext, t: &TreeSpec, seed: u64, detail: f32) -> Result<Grown> {
+    let detail = detail.clamp(0.05, 1.0);
     let mut p = params(t.species);
     if let Some(s) = t.leaves.size_m {
         p.leaf_size = s;
     }
-    let seed = t.seed.unwrap_or_else(|| ctx.rng.u32() as u64);
+    p.leaf_size /= detail.sqrt();
     let mut g = Grower {
         p: &p,
         rng: Rng::new(seed),
         branches: Vec::new(),
         leaves: Vec::new(),
-        leaf_density: t.leaves.density,
+        leaf_density: t.leaves.density * detail,
         cells: 4,
     };
     let lean = g.rng.unit() * p.lean;
@@ -486,7 +501,11 @@ pub fn build(ctx: &mut BuildContext, t: &TreeSpec) -> Result<()> {
         wood.push((m, Vec::new(), Vec::new()));
     }
     let fseed = (seed % 1000) as f32 / 1000.0;
+    let last = p.levels.len() - 1;
     for b in &g.branches {
+        if detail < 0.6 && b.level == last && b.level > 1 {
+            continue;
+        }
         let slot = match twig_mat {
             Some((_, from)) if b.level >= from => 1,
             _ => 0,
@@ -569,19 +588,28 @@ pub fn build(ctx: &mut BuildContext, t: &TreeSpec) -> Result<()> {
     let wood_pf = ctx.assets.add_prefab(&name, wood_parts, lo, hi, Vec3::ZERO, Vec3::ZERO);
     let leaf_pf = ctx.assets.add_prefab(&format!("{name} leaves"), leaf_parts, llo, lhi, fmin, fmax);
 
-    let pos = Vec3::from(t.position);
-    let xf = Mat4::from_translation(pos) * Mat4::from_rotation_y(t.yaw_deg.to_radians()) * Mat4::from_scale(Vec3::splat(t.scale));
-    let height = lhi.y.max(hi.y) * t.scale;
-    let wseed = ctx.rng.f();
-    ctx.place(wood_pf, xf, Vec4::new(t.wind, height, wseed, 0.0));
-    ctx.place(leaf_pf, xf, Vec4::new(t.wind, height, wseed, t.flutter));
     log::info!(
-        "{name}: {} branches, {} leaf sprays, {:.1} m tall, crown {:.1} m",
+        "{name}: {} branches, {} leaf sprays, {:.1} m tall, crown {:.1} m{}",
         g.branches.len(),
         g.leaves.len(),
-        height,
-        (fmax.x - fmin.x).max(fmax.z - fmin.z) * t.scale
+        lhi.y.max(hi.y) * t.scale,
+        (fmax.x - fmin.x).max(fmax.z - fmin.z) * t.scale,
+        if detail < 1.0 { format!(" (detail {detail:.2})") } else { String::new() }
     );
+    Ok(Grown { wood: wood_pf, leaves: leaf_pf, height: lhi.y.max(hi.y), fmin, fmax, trunk_r: p.trunk_r, flare: p.flare })
+}
+
+pub fn build(ctx: &mut BuildContext, t: &TreeSpec) -> Result<()> {
+    let seed = t.seed.unwrap_or_else(|| ctx.rng.u32() as u64);
+    let gr = grow(ctx, t, seed, 1.0)?;
+    let (fmin, fmax) = (gr.fmin, gr.fmax);
+    let mut pos = Vec3::from(t.position);
+    pos.y += ctx.ground_y(Vec2::new(pos.x, pos.z));
+    let xf = Mat4::from_translation(pos) * Mat4::from_rotation_y(t.yaw_deg.to_radians()) * Mat4::from_scale(Vec3::splat(t.scale));
+    let height = gr.height * t.scale;
+    let wseed = ctx.rng.f();
+    ctx.place(gr.wood, xf, Vec4::new(t.wind, height, wseed, 0.0));
+    ctx.place(gr.leaves, xf, Vec4::new(t.wind, height, wseed, t.flutter));
 
     if t.canopy_occluder {
         let (a, b) = (xf.transform_point3(fmin), xf.transform_point3(fmax));
@@ -592,8 +620,8 @@ pub fn build(ctx: &mut BuildContext, t: &TreeSpec) -> Result<()> {
         ctx.occluders.push((Vec4::new(c.x, c.y + e.y * 0.05, c.z, r), 0.7));
         ctx.occluders.push((Vec4::new(c.x, a.y + r * 0.5, c.z, r * 0.7), 0.45));
     }
-    let trunk_r = p.trunk_r * t.scale;
+    let trunk_r = gr.trunk_r * t.scale;
     ctx.obstacles.push((Vec2::new(pos.x, pos.z), trunk_r + 0.35));
-    ctx.exclusions.push(Vec4::new(pos.x, pos.z, trunk_r * (1.0 + p.flare) + 0.02, 0.06));
+    ctx.exclusions.push(Vec4::new(pos.x, pos.z, trunk_r * (1.0 + gr.flare) + 0.02, 0.06));
     Ok(())
 }

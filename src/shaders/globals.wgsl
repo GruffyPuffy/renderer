@@ -30,7 +30,9 @@ struct Globals {
     counts: vec4<u32>,           // x: occluder count, y: planar reflection available
     refl_view_proj: mat4x4<f32>, // planar reflection camera (window glass)
     ground_map: vec4<f32>,       // ground map origin xz, 1/size xz
-    ground_scale: vec4<f32>,     // texture repeat (m): lawn, soil, paving
+    ground_scale: vec4<f32>,     // texture repeat: lawn/soil/paving, finite underlay extent or -margin
+    backdrop: vec4<f32>,         // finite HDRI sphere xyz and radius (0 = infinite)
+    relief: vec4<f32>,           // garden relief amplitude (m), wavelength (m)
 }
 
 @group(0) @binding(0) var<uniform> G: Globals;

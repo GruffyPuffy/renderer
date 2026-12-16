@@ -37,6 +37,18 @@ fn lawn_sd(p: vec2<f32>) -> f32 {
     return textureSampleLevel(ground_map, s_map, uv, 0.0).r;
 }
 
+fn lawn_height(p: vec2<f32>) -> f32 {
+    if (G.relief.x <= 0.0) { return 0.0; }
+    let sd = lawn_sd(p);
+    let inside = smoothstep(-0.04, 0.06, sd);
+    let uv = ground_uv(p);
+    let paving = smoothstep(-0.03, 0.08, textureSampleLevel(ground_map, s_map, uv, 0.0).g);
+    let q = p / max(G.relief.y, 0.5);
+    let broad = fbm(q * 0.42) - 0.5;
+    let long = 0.55 * sin(q.x * 1.7 + q.y * 0.45) * (0.65 + 0.35 * value_noise(q * 0.8));
+    return G.relief.x * (broad * 0.7 + long) * inside * (1.0 - paving);
+}
+
 fn in_frustum(c: vec3<f32>, r: f32) -> bool {
     for (var i = 0; i < 6; i++) {
         let pl = G.frustum[i];
@@ -69,7 +81,8 @@ fn cs_generate(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // Distance-based thinning; survivors get wider to preserve coverage.
     let cam = G.cam_pos.xyz;
-    let dist = length(vec3<f32>(p2.x, 0.0, p2.y) - cam);
+    let root_y = lawn_height(p2);
+    let dist = length(vec3<f32>(p2.x, root_y, p2.y) - cam);
     let lod_d = G.misc.w;
     let keep = clamp(pow(lod_d / max(dist, 0.001), 1.8), 0.06, 1.0);
     if (r4 > keep) { return; }
@@ -88,7 +101,7 @@ fn cs_generate(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (species == 2.0) { h *= 0.6; }
     if (r2 > 0.985) { h *= 1.6; }
 
-    if (!in_frustum(vec3<f32>(p2.x, h * 0.5, p2.y), h + 0.02)) { return; }
+    if (!in_frustum(vec3<f32>(p2.x, root_y + h * 0.5, p2.y), h + 0.04)) { return; }
 
     let idx = atomicAdd(&args.instance_count, 1u);
     if (idx >= GP.max_blades) { return; }
@@ -109,7 +122,7 @@ fn cs_generate(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dry = smoothstep(0.62, 0.85, fbm(p2 * 0.21 + vec2<f32>(5.2, 1.3)));
 
     var b: Blade;
-    b.p = vec4<f32>(p2.x, 0.0, p2.y, h);
+    b.p = vec4<f32>(p2.x, root_y, p2.y, h);
     b.d = vec4<f32>(facing, lean, bend, width);
     b.e = vec4<f32>(u2f(hash_u(seed + 9u)), patchn, dry, species);
     out_blades[idx] = b;

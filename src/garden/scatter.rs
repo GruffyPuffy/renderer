@@ -42,7 +42,7 @@ pub fn build(ctx: &mut BuildContext, s: &ScatterSpec) -> Result<()> {
             let scale = ctx.rng.range(s.scale[0], s.scale[1]);
             let pf = &ctx.assets.prefabs[prefab];
             let height = (pf.bmax.y - pf.bmin.y) * scale;
-            let m = Mat4::from_translation(Vec3::new(p.x, -0.01, p.y))
+            let m = Mat4::from_translation(Vec3::new(p.x, ctx.ground_y(p) - 0.01, p.y))
                 * Mat4::from_rotation_y(ctx.rng.range(0.0, 2.0 * PI))
                 * Mat4::from_scale(Vec3::splat(scale));
             let seed = ctx.rng.f();

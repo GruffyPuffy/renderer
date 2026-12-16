@@ -198,6 +198,8 @@ pub struct MaterialDesc {
     pub double_sided: bool,
     /// Flat glass that samples the planar reflection instead of the environment map.
     pub planar_mirror: bool,
+    /// Bend shading normals towards +y (grass cards: lit like a canopy, not like flat cards).
+    pub up_bias: f32,
 }
 
 impl Default for MaterialDesc {
@@ -223,6 +225,7 @@ impl Default for MaterialDesc {
             alpha_test: false,
             double_sided: false,
             planar_mirror: false,
+            up_bias: 0.0,
         }
     }
 }
@@ -286,6 +289,33 @@ impl AssetStore {
         self.vertices.extend(verts);
         self.indices.extend(idx);
         part
+    }
+
+    /// Drop the geometry of prefabs not in `used` (sorted) and repack the buffers.
+    pub fn compact(&mut self, used: &[usize]) {
+        let (old_v, old_i) = (std::mem::take(&mut self.vertices), std::mem::take(&mut self.indices));
+        let before = old_v.len();
+        for (k, pf) in self.prefabs.iter_mut().enumerate() {
+            let keep = used.binary_search(&k).is_ok();
+            if !keep {
+                pf.parts.clear();
+                continue;
+            }
+            for p in &mut pf.parts {
+                let idx = &old_i[p.first_index as usize..(p.first_index + p.index_count) as usize];
+                let (lo, hi) = idx.iter().fold((u32::MAX, 0), |(a, b), &i| (a.min(i), b.max(i)));
+                let first_index = self.indices.len() as u32;
+                let base_vertex = self.vertices.len() as i32;
+                if !idx.is_empty() {
+                    let b = p.base_vertex as usize;
+                    self.vertices.extend_from_slice(&old_v[b + lo as usize..=b + hi as usize]);
+                    self.indices.extend(idx.iter().map(|i| i - lo));
+                }
+                p.first_index = first_index;
+                p.base_vertex = base_vertex;
+            }
+        }
+        log::info!("geometry: {} of {before} vertices in use, {} indices", self.vertices.len(), self.indices.len());
     }
 
     pub fn add_prefab(&mut self, name: &str, parts: Vec<Part>, bmin: Vec3, bmax: Vec3, fmin: Vec3, fmax: Vec3) -> usize {

@@ -25,6 +25,18 @@ pub struct GardenSpec {
 pub struct Environment {
     /// Poly Haven HDRI id (assets/hdri/<id>.hdr).
     pub hdri: String,
+    /// Half-size of the finite ground underlay. Beyond it, the HDRI is visible down to the
+    /// lower horizon instead of being hidden by an endless flat plane.
+    #[serde(default = "d_ground_extent")]
+    pub ground_extent: f32,
+    /// If set, size the ground around the garden-map bounds instead of the world origin.
+    /// This lets the HDRI start a few metres outside an off-centre garden.
+    #[serde(default)]
+    pub ground_margin: Option<f32>,
+    /// Place the HDRI on a finite sphere around this garden. Zero/omitted means an
+    /// infinite direction-only background, as used by conventional image-based lighting.
+    #[serde(default)]
+    pub backdrop_radius: Option<f32>,
     #[serde(default)]
     pub yaw_deg: f32,
     #[serde(default)]
@@ -32,6 +44,8 @@ pub struct Environment {
     #[serde(default = "one")]
     pub wind: f32,
 }
+
+fn d_ground_extent() -> f32 { 250.0 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +72,10 @@ pub enum Surface {
 #[serde(deny_unknown_fields)]
 pub struct GroundSpec {
     pub materials: GroundMaterials,
+    /// Low-frequency garden relief. `x` is maximum height (m), `y` is wavelength (m).
+    /// Paving and the house pad remain flat.
+    #[serde(default)]
+    pub relief: Option<[f32; 2]>,
     /// Size of one ground-map texel.
     #[serde(default = "d_ground_res")]
     pub resolution_m: f32,
@@ -184,6 +202,12 @@ pub enum Object {
     Tree(TreeSpec),
     Fence(FenceSpec),
     Scatter(ScatterSpec),
+    Terrain(TerrainSpec),
+    Road(RoadSpec),
+    Forest(ForestSpec),
+    Meadow(MeadowSpec),
+    Flagpole(FlagpoleSpec),
+    Woodpile(WoodpileSpec),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -191,6 +215,12 @@ pub enum Object {
 pub struct ModelSpec {
     /// Poly Haven model id (assets/models/<id>/<id>.gltf).
     pub asset: String,
+    /// Use only this root node of the model (trees ship as several variants).
+    #[serde(default)]
+    pub variant: Option<usize>,
+    /// Draw simplified copies beyond this camera distance (heavy photoscanned plants).
+    #[serde(default)]
+    pub lod_distance: Option<f32>,
     pub position: [f32; 3],
     #[serde(default)]
     pub yaw_deg: f32,
@@ -557,6 +587,176 @@ pub struct CottageMaterials {
     /// Door steps.
     pub steps: MaterialSpec,
 }
+
+/// Countryside around the garden: a terrain mesh from the garden edge out to `extent`, with
+/// gentle hills that start `hills_from` metres outside the garden. Objects outside the garden
+/// stand on it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainSpec {
+    pub material: MaterialSpec,
+    /// The garden (kept flat at y = 0, no terrain mesh). Default: bounds of the ground areas.
+    #[serde(default)]
+    pub hole: Option<[[f32; 2]; 2]>,
+    /// Half-size of the terrain square.
+    #[serde(default = "d_extent")]
+    pub extent: f32,
+    /// Hill height and wavelength.
+    #[serde(default = "d_hills")]
+    pub hills: [f32; 2],
+    /// Hills rise from this distance outside the hole, reaching full height `hills_ramp` later.
+    #[serde(default = "d_hills_from")]
+    pub hills_from: f32,
+    #[serde(default = "d_hills_ramp")]
+    pub hills_ramp: f32,
+    /// Level pads (building plots); `flat_margin` blends them into the hills.
+    #[serde(default)]
+    pub flat: Vec<Shape>,
+    #[serde(default = "d_flat_margin")]
+    pub flat_margin: f32,
+    #[serde(default)]
+    pub seed: u32,
+}
+
+/// A gravel road: a ribbon along a smoothed polyline that follows the terrain.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadSpec {
+    pub points: Vec<[f32; 2]>,
+    #[serde(default = "d_road_w")]
+    pub width: f32,
+    pub material: MaterialSpec,
+    /// Grass strip along the middle (grässträng), as a fraction of the width (0 = none).
+    #[serde(default)]
+    pub centre_grass: f32,
+}
+
+/// One species in a forest mix.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForestTree {
+    /// A procedural species, or
+    #[serde(default)]
+    pub species: Option<Species>,
+    /// a Poly Haven tree model whose root nodes are variants (e.g. "fir_tree_01").
+    #[serde(default)]
+    pub asset: Option<String>,
+    #[serde(default = "one")]
+    pub weight: f32,
+    #[serde(default)]
+    pub bark: Option<MaterialSpec>,
+    #[serde(default)]
+    pub leaves: LeafSpec,
+    #[serde(default = "one_two")]
+    pub scale: [f32; 2],
+    #[serde(default = "d_tree_wind")]
+    pub wind: f32,
+}
+
+/// Many trees planted in a region with a few shared low-detail variants per species.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForestSpec {
+    pub trees: Vec<ForestTree>,
+    /// Region to plant in.
+    pub within: Shape,
+    /// Regions to keep clear (the garden, fields...).
+    #[serde(default)]
+    pub exclude: Vec<Shape>,
+    pub count: u32,
+    /// Minimum distance between trunks.
+    #[serde(default = "d_forest_spacing")]
+    pub spacing: f32,
+    /// Grown variants per species.
+    #[serde(default = "d_variants")]
+    pub variants: u32,
+    /// Foliage detail of the variants (1 = like a single tree).
+    #[serde(default = "d_detail")]
+    pub detail: f32,
+    #[serde(default)]
+    pub seed: u32,
+}
+
+/// Uncut grass and wild flowers (äng) as instanced tufts on the terrain outside the garden.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeadowSpec {
+    /// Region to cover.
+    pub within: Shape,
+    #[serde(default)]
+    pub exclude: Vec<Shape>,
+    /// Tufts per m² at `distance[0]` from the garden and at `distance[1]`; none beyond.
+    pub density: [f32; 2],
+    pub distance: [f32; 2],
+    /// Tuft height range.
+    #[serde(default = "d_tuft_h")]
+    pub height: [f32; 2],
+    /// Flowers per tuft card (0..1): buttercups, clover, daisies, cow parsley, harebells.
+    #[serde(default = "d_flowers")]
+    pub flowers: f32,
+    #[serde(default = "white")]
+    pub tint: [f32; 3],
+    #[serde(default = "d_meadow_wind")]
+    pub wind: f32,
+}
+
+/// Flagpole with a waving Swedish flag (or any two-colour Nordic cross).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlagpoleSpec {
+    pub position: [f32; 2],
+    #[serde(default = "d_pole_h")]
+    pub height: f32,
+    /// Flag length (along the fly); the height is 5/8 of it.
+    #[serde(default = "d_flag_len")]
+    pub flag_length: f32,
+    #[serde(default = "d_flag_field")]
+    pub field: [f32; 3],
+    #[serde(default = "d_flag_cross")]
+    pub cross: [f32; 3],
+    /// Direction the flag flies (degrees, 0 = +x).
+    #[serde(default)]
+    pub wind_deg: f32,
+}
+
+/// A stack of split firewood (vedtrave) under a small roof against a wall.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WoodpileSpec {
+    pub position: [f32; 2],
+    #[serde(default)]
+    pub yaw_deg: f32,
+    #[serde(default = "d_pile_len")]
+    pub length: f32,
+    #[serde(default = "d_pile_h")]
+    pub height: f32,
+    /// Log length (= pile depth).
+    #[serde(default = "d_log_len")]
+    pub log_length: f32,
+    #[serde(default = "yes")]
+    pub roof: bool,
+}
+
+fn d_extent() -> f32 { 600.0 }
+fn d_hills() -> [f32; 2] { [3.0, 90.0] }
+fn d_hills_from() -> f32 { 8.0 }
+fn d_hills_ramp() -> f32 { 40.0 }
+fn d_flat_margin() -> f32 { 10.0 }
+fn d_road_w() -> f32 { 3.2 }
+fn one_two() -> [f32; 2] { [0.8, 1.15] }
+fn d_forest_spacing() -> f32 { 3.0 }
+fn d_variants() -> u32 { 3 }
+fn d_detail() -> f32 { 0.35 }
+fn d_tuft_h() -> [f32; 2] { [0.35, 0.7] }
+fn d_flowers() -> f32 { 0.5 }
+fn d_meadow_wind() -> f32 { 0.6 }
+fn d_pole_h() -> f32 { 8.0 }
+fn d_flag_len() -> f32 { 1.6 }
+fn d_flag_field() -> [f32; 3] { [0.0, 0.16, 0.4] }
+fn d_flag_cross() -> [f32; 3] { [0.95, 0.68, 0.0] }
+fn d_pile_len() -> f32 { 2.4 }
+fn d_pile_h() -> f32 { 1.5 }
+fn d_log_len() -> f32 { 0.4 }
 
 fn d_tree_wind() -> f32 { 0.8 }
 fn d_grid() -> [u32; 2] { [3, 2] }
